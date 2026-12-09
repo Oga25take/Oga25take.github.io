@@ -368,7 +368,7 @@ svg text{user-select:none;-webkit-user-select:none}
     </div>
     <div class="card no-print">
       <h3>家族とデータを共有・引き継ぐ</h3>
-      <p>書き出したJSONを送ると、相手も取り込んで同じ家系図を開けます。</p>
+      <p>書き出したJSONを送ると、相手も取り込んで同じ家系図を開けます。取り込みのときは、すでに登録されている人と照合して、追加された人と修正されたところだけを取り込みます（同じ人は重複しません）。取り込む前に、現在の人数・追加・修正の人数と名前を確認できます。</p>
       <div class="row-btns"><button class="btn-outline" style="margin-top:0" id="btn-import-json">データを取り込む（JSON）</button></div>
     </div>
   </section>
@@ -395,7 +395,7 @@ var LS_KEY = "kakeizu-web-persons-v1";
 var LS_BACKUP_KEY = LS_KEY + "-unreadable-backup";
 var DATA_VERSION = 2;
 var state = { persons: [], nextId: 1 };
-var storageState = { loadError: "", loadErrorRaw: "", saveError: false, lastSavedAt: null, loadedCount: 0, migrated: false, lsSavedAt: null };
+var storageState = { loadError: "", loadErrorRaw: "", saveError: false, lastSavedAt: null, loadedCount: 0, migrated: false, uidMigrated: false, lsSavedAt: null };
 var lastSavedSnapshot = "";
 function stateSnapshot(){
   return JSON.stringify({ persons: state.persons, nextId: state.nextId });
@@ -446,6 +446,7 @@ function loadData(){
   var ver = typeof d.version === "number" ? d.version : 1;
   if(ver > DATA_VERSION){ failLoad(raw, "保存されていたデータは新しい形式（バージョン " + ver + "）のため、このページでは読み込めませんでした。ページを最新に更新してから開き直してください。"); return; }
   storageState.lsSavedAt = typeof d.savedAt === "string" ? d.savedAt : null;
+  storageState.uidMigrated = d.persons.some(function(p){ return p && typeof p.id === "number" && typeof p.name === "string" && !(typeof p.uid === "string" && p.uid); });
   state.persons = d.persons.filter(function(p){ return p && typeof p.id === "number" && typeof p.name === "string"; }).map(normalizePerson);
   var mx = state.persons.reduce(function(m,p){ return Math.max(m,p.id); }, 0);
   state.nextId = (typeof d.nextId === "number" && d.nextId > mx) ? d.nextId : mx + 1;
@@ -527,7 +528,8 @@ function idbLoadAndReconcile(){
       storageState.loadedCount = state.persons.length;
       storageState.lsSavedAt = typeof d.savedAt === "string" ? d.savedAt : null;
       lastSavedSnapshot = stateSnapshot();
-      try{ localStorage.setItem(LS_KEY, raw); }catch(e){}
+      try{ localStorage.setItem(LS_KEY, serializeState()); }catch(e){}
+      idbSave(serializeState());
       var c = centerPerson();
       if(c){ ui.centerId = c.id; ui.selectedId = c.id; }
       renderAll();
@@ -600,9 +602,14 @@ function showStorageNotice(){
     notice("空の家系図で開始しました。元データのコピーは端末内に残っています");
   });
 }
+var uidSeq = 0;
+function genUid(){
+  uidSeq += 1;
+  return "u" + Date.now().toString(36) + "-" + uidSeq.toString(36) + "-" + Math.floor(Math.random() * 4294967296).toString(36);
+}
 function normalizePerson(p){
   return {
-    id: p.id, name: String(p.name||""), nameKana: String(p.nameKana||""),
+    id: p.id, uid: (typeof p.uid === "string" && p.uid) ? p.uid : genUid(), name: String(p.name||""), nameKana: String(p.nameKana||""),
     gender: ["male","female","other","unknown"].indexOf(p.gender)>=0 ? p.gender : "unknown",
     birthDate: String(p.birthDate||""), deathDate: String(p.deathDate||""),
     birthPlace: String(p.birthPlace||""), notes: String(p.notes||""),
@@ -1718,7 +1725,7 @@ function importPersons(list){
   var staged = [];
   list.forEach(function(item){
     var p = normalizePerson({
-      id: state.nextId, name: item.name, nameKana: item.nameKana || "", gender: item.gender,
+      id: state.nextId, uid: item.uid, name: item.name, nameKana: item.nameKana || "", gender: item.gender,
       birthDate: item.birthDate || "", deathDate: item.deathDate || "", birthPlace: item.birthPlace || "", notes: item.notes || "",
       fatherId: null, motherId: null, spouseIds: [], divorcedSpouseIds: [],
       siblingOrder: typeof item.siblingOrder === "number" ? item.siblingOrder : 0
@@ -2013,7 +2020,7 @@ function parseFtzFile(file){
       var notes = f.slice(25).map(function(s){ return s.trim(); }).filter(Boolean).join(" ").slice(0, 1000);
       var sibRaw = Number(f[3]);
       var siblingOrder = isFinite(sibRaw) && sibRaw >= 0 ? Math.floor(sibRaw) : 0;
-      persons.push({ id: raw.id, name: raw.name.slice(0,60), nameKana: joinName(f[14] || "", f[15] || "").slice(0,60), gender: raw.gender,
+      persons.push({ id: raw.id, uid: "ftz:" + raw.id, name: raw.name.slice(0,60), nameKana: joinName(f[14] || "", f[15] || "").slice(0,60), gender: raw.gender,
         birthDate: birthDate, deathDate: deathDate, birthPlace: "", notes: notes, fatherId: fatherId, motherId: motherId,
         spouseIds: spouseMap.get(raw.id) || [], divorcedSpouseIds: divorcedSpouseMap.get(raw.id) || [], siblingOrder: siblingOrder });
     });
@@ -2071,6 +2078,216 @@ function showFtzError(msg){
     '<h2 class="font-mincho" style="font-size:18px">取り込めませんでした</h2><p style="margin-top:8px;font-size:14px;line-height:1.7">' + esc(msg) + '</p>' +
     '<button type="button" class="btn-full" id="ftz-err-close">閉じる</button></div></div>';
   document.getElementById("ftz-err-close").addEventListener("click", function(){ document.getElementById("modal-zone").innerHTML = ""; });
+}
+
+/* ================= JSON diff import (merge) =================
+   Every person carries a stable uid (assigned on load/add/import and
+   included in JSON exports, so the same person keeps the same uid on
+   every device; .ftz imports derive it from the original .ftz id).
+   Importing a JSON file matches person-by-person instead of appending:
+   same person + same content -> skipped, same person + different
+   content -> updated from the file, file-only -> added with its
+   relationships re-linked through the match table. Persons that exist
+   only here are never deleted. Files exported before uids existed are
+   matched by name/kana/birth-date composites. Nothing is applied until
+   the user confirms in showMergePreview(). */
+var mergePreview = null;
+function mergeNameKey(s){ return String(s || "").replace(/[\s　]+/g, ""); }
+function buildMergePlan(list){
+  var incoming = list.map(function(item){
+    var p = normalizePerson(item);
+    if(!(typeof item.uid === "string" && item.uid)) p.uid = null;
+    if((!p.spouseIds || !p.spouseIds.length) && typeof item.spouseId === "number") p.spouseIds = [item.spouseId];
+    return p;
+  });
+  var incomingIds = new Set(incoming.map(function(p){ return p.id; }));
+  var locals = state.persons.slice();
+  var usedLocal = new Set();
+  var matchOf = new Map();
+  function tryMatch(i, local){
+    if(matchOf.has(i) || !local || usedLocal.has(local.id)) return false;
+    matchOf.set(i, local); usedLocal.add(local.id); return true;
+  }
+  /* tier A: stable uid */
+  var byUid = new Map();
+  locals.forEach(function(lp){
+    if(lp.uid){ var arr = byUid.get(lp.uid) || []; arr.push(lp); byUid.set(lp.uid, arr); }
+  });
+  incoming.forEach(function(inc, i){
+    if(!inc.uid) return;
+    var arr = byUid.get(inc.uid) || [];
+    for(var j = 0; j < arr.length; j++){ if(tryMatch(i, arr[j])) break; }
+  });
+  /* tier B: name + kana + birth date */
+  function keyB(p){ return mergeNameKey(p.name) + "|" + mergeNameKey(p.nameKana) + "|" + (p.birthDate || ""); }
+  var byB = new Map();
+  locals.forEach(function(lp){ var k = keyB(lp); var arr = byB.get(k) || []; arr.push(lp); byB.set(k, arr); });
+  incoming.forEach(function(inc, i){
+    if(matchOf.has(i)) return;
+    if(!mergeNameKey(inc.name)) return;
+    if(!mergeNameKey(inc.nameKana) && !inc.birthDate) return;
+    var arr = byB.get(keyB(inc)) || [];
+    for(var j = 0; j < arr.length; j++){ if(tryMatch(i, arr[j])) break; }
+  });
+  /* tiers C/D: unique composites (catch a corrected birth date or kana) */
+  function matchUnique(keyFn, eligible){
+    var localCount = new Map(), localByKey = new Map();
+    locals.forEach(function(lp){
+      if(usedLocal.has(lp.id)) return;
+      var k = keyFn(lp);
+      localCount.set(k, (localCount.get(k) || 0) + 1);
+      if(!localByKey.has(k)) localByKey.set(k, lp);
+    });
+    var incCount = new Map();
+    incoming.forEach(function(inc, i){
+      if(matchOf.has(i) || !eligible(inc)) return;
+      var k = keyFn(inc);
+      incCount.set(k, (incCount.get(k) || 0) + 1);
+    });
+    incoming.forEach(function(inc, i){
+      if(matchOf.has(i) || !eligible(inc)) return;
+      var k = keyFn(inc);
+      if(incCount.get(k) === 1 && localCount.get(k) === 1) tryMatch(i, localByKey.get(k));
+    });
+  }
+  matchUnique(function(p){ return mergeNameKey(p.name) + "|" + mergeNameKey(p.nameKana); }, function(inc){ return !!mergeNameKey(inc.name); });
+  matchUnique(function(p){ return mergeNameKey(p.name) + "|" + (p.birthDate || ""); }, function(inc){ return !!mergeNameKey(inc.name) && !!inc.birthDate; });
+  var idMap = new Map();
+  matchOf.forEach(function(local, i){ idMap.set(incoming[i].id, local.id); });
+  function resolveRef(srcId){
+    if(srcId == null) return null;
+    if(idMap.has(srcId)) return idMap.get(srcId);
+    return incomingIds.has(srcId) ? "new:" + srcId : null;
+  }
+  var added = [], updated = [], skipped = [], matchedAll = [];
+  incoming.forEach(function(inc, i){
+    var local = matchOf.get(i);
+    if(!local){ added.push(inc); return; }
+    matchedAll.push({ inc: inc, local: local });
+    var changes = diffPerson(local, inc, resolveRef);
+    if(changes.length) updated.push({ inc: inc, local: local, changes: changes });
+    else skipped.push({ inc: inc, local: local });
+  });
+  return { fileCount: incoming.length, currentCount: state.persons.length, added: added, updated: updated, skipped: skipped, matchedAll: matchedAll, idMap: idMap };
+}
+function diffPerson(local, inc, resolveRef){
+  var changes = [];
+  if(local.name !== inc.name) changes.push("名前");
+  if(local.nameKana !== inc.nameKana) changes.push("ふりがな");
+  if(local.gender !== inc.gender) changes.push("性別");
+  if(local.birthDate !== inc.birthDate) changes.push("生年月日");
+  if(local.deathDate !== inc.deathDate) changes.push("没年月日");
+  if(local.birthPlace !== inc.birthPlace) changes.push("出身地");
+  if(local.notes !== inc.notes) changes.push("メモ");
+  if(local.fatherId !== resolveRef(inc.fatherId)) changes.push("父");
+  if(local.motherId !== resolveRef(inc.motherId)) changes.push("母");
+  function relKey(ids, isLocal){
+    var vals = (ids || []).map(function(id){
+      var r = isLocal ? id : resolveRef(id);
+      return r == null ? "" : String(r);
+    }).filter(function(s){ return s !== ""; });
+    return Array.from(new Set(vals)).sort().join(",");
+  }
+  if(relKey(local.spouseIds, true) !== relKey(inc.spouseIds, false)) changes.push("配偶者");
+  if(relKey(local.divorcedSpouseIds, true) !== relKey(inc.divorcedSpouseIds, false)) changes.push("離婚");
+  if(local.siblingOrder !== inc.siblingOrder) changes.push("兄弟の並び順");
+  return changes;
+}
+function applyMerge(plan){
+  var idMap = new Map(plan.idMap);
+  var map = personMap();
+  var touched = [];
+  plan.added.forEach(function(inc){
+    var p = normalizePerson({
+      id: state.nextId, uid: inc.uid || undefined, name: inc.name, nameKana: inc.nameKana, gender: inc.gender,
+      birthDate: inc.birthDate, deathDate: inc.deathDate, birthPlace: inc.birthPlace, notes: inc.notes,
+      fatherId: null, motherId: null, spouseIds: [], divorcedSpouseIds: [], siblingOrder: inc.siblingOrder
+    });
+    state.nextId += 1;
+    state.persons.push(p);
+    map.set(p.id, p);
+    idMap.set(inc.id, p.id);
+  });
+  function res(srcId){ return srcId == null ? null : (idMap.has(srcId) ? idMap.get(srcId) : null); }
+  function resList(ids, selfId){
+    var out = [];
+    (ids || []).forEach(function(id){
+      var r = res(id);
+      if(r != null && r !== selfId && out.indexOf(r) < 0) out.push(r);
+    });
+    return out;
+  }
+  function applyRels(p, inc){
+    p.fatherId = res(inc.fatherId);
+    p.motherId = res(inc.motherId);
+    p.spouseIds = resList(inc.spouseIds, p.id);
+    p.divorcedSpouseIds = resList(inc.divorcedSpouseIds, p.id).filter(function(id){ return p.spouseIds.indexOf(id) >= 0; });
+  }
+  plan.added.forEach(function(inc){
+    var p = map.get(idMap.get(inc.id));
+    if(p){ applyRels(p, inc); touched.push(p); }
+  });
+  plan.updated.forEach(function(u){
+    var p = u.local;
+    p.name = u.inc.name; p.nameKana = u.inc.nameKana; p.gender = u.inc.gender;
+    p.birthDate = u.inc.birthDate; p.deathDate = u.inc.deathDate;
+    p.birthPlace = u.inc.birthPlace; p.notes = u.inc.notes;
+    p.siblingOrder = u.inc.siblingOrder;
+    applyRels(p, u.inc);
+    touched.push(p);
+  });
+  /* Adopt the file's uid for fallback-matched persons so the next
+     import matches by uid directly. */
+  plan.matchedAll.forEach(function(m){
+    if(m.inc.uid && m.local.uid !== m.inc.uid) m.local.uid = m.inc.uid;
+  });
+  touched.forEach(function(p){ syncSpouseLinks(p); });
+  saveData();
+}
+function showMergePreview(plan, fileName){
+  mergePreview = plan;
+  var changeTotal = plan.added.length + plan.updated.length;
+  var h = '<div class="modal" role="dialog" aria-modal="true" aria-label="データ取り込みの確認"><div class="sheet">' +
+    '<div class="shead"><h2>取り込み内容の確認</h2><button type="button" class="btn-x" id="mg-close" aria-label="閉じる">✕</button></div>' +
+    '<p class="fname">' + esc(fileName || "") + '</p>' +
+    '<dl class="f-grid">' +
+    '<div class="cell"><dt>現在の人数</dt><dd>' + plan.currentCount + '人</dd></div>' +
+    '<div class="cell"><dt>ファイルの人数</dt><dd>' + plan.fileCount + '人</dd></div>' +
+    '<div class="cell"><dt>追加</dt><dd>' + plan.added.length + '人</dd></div>' +
+    '<div class="cell"><dt>修正</dt><dd>' + plan.updated.length + '人</dd></div>' +
+    '<div class="cell wide"><dt>変更なし（重複するので取り込まない）</dt><dd>' + plan.skipped.length + '人</dd></div>' +
+    '</dl>';
+  if(plan.added.length){
+    h += '<p class="plist-t">追加する人（' + plan.added.length + '人）</p><ul class="plist">' +
+      plan.added.map(function(p){ return '<li><span>' + esc(p.name) + (p.nameKana ? ' <span style="font-size:12px;color:var(--dim)">' + esc(p.nameKana) + '</span>' : '') + '</span><span class="dt">' + esc(lifeSpan(p)) + '</span></li>'; }).join("") + '</ul>';
+  }
+  if(plan.updated.length){
+    h += '<p class="plist-t">修正する人（' + plan.updated.length + '人）</p><ul class="plist">' +
+      plan.updated.map(function(u){
+        var nm = esc(u.local.name) + (u.inc.name !== u.local.name ? ' → ' + esc(u.inc.name) : '');
+        return '<li><span>' + nm + '</span><span class="dt">' + esc(u.changes.join("・")) + ' を変更</span></li>';
+      }).join("") + '</ul>' +
+      '<p style="font-size:12px;color:var(--dim)">修正する人の情報は、ファイルの内容で上書きされます。</p>';
+  }
+  if(!changeTotal){
+    h += '<p style="margin-top:12px;font-size:14px">追加・修正はありませんでした。全員、すでに同じ内容で登録されています。</p>';
+  }
+  h += '<div class="warnbox"><p>こちらにだけ登録されている人は削除されません。追加と修正だけを取り込みます。</p></div>' +
+    '<div class="modal-btns"><button type="button" class="b-cancel" id="mg-cancel">やめる</button>' +
+    '<button type="button" class="b-go" id="mg-go"' + (changeTotal ? '' : ' disabled') + '>' + (changeTotal ? 'この内容で取り込む（追加' + plan.added.length + '人・修正' + plan.updated.length + '人）' : '追加・修正はありません') + '</button></div>' +
+    '</div></div>';
+  document.getElementById("modal-zone").innerHTML = h;
+  var close = function(){ mergePreview = null; document.getElementById("modal-zone").innerHTML = ""; };
+  document.getElementById("mg-close").addEventListener("click", close);
+  document.getElementById("mg-cancel").addEventListener("click", close);
+  document.getElementById("mg-go").addEventListener("click", function(){
+    if(!mergePreview) return;
+    var plan2 = mergePreview;
+    close();
+    applyMerge(plan2);
+    renderAll();
+    notice("取り込みました：追加 " + plan2.added.length + "人 ・ 修正 " + plan2.updated.length + "人" + (plan2.skipped.length ? "（変更なし " + plan2.skipped.length + "人 はそのまま）" : ""));
+  });
 }
 
 /* ================= export / share ================= */
@@ -2295,15 +2512,14 @@ document.getElementById("file-json").addEventListener("change", function(e){
   var file = e.target.files && e.target.files[0];
   e.target.value = "";
   if(!file) return;
+  if(storageState.loadError){ notice("保存データを読み込めていないため、取り込めませんでした"); return; }
   file.text().then(function(text){
     var parsed = JSON.parse(text);
     var list = Array.isArray(parsed) ? parsed : parsed.persons;
     if(!list || !list.length){ notice("取り込める人物データがありませんでした"); return; }
     var valid = list.filter(function(p){ return p && typeof p.id === "number" && typeof p.name === "string" && p.name; });
     if(!valid.length){ notice("取り込める人物データがありませんでした"); return; }
-    var n = importPersons(valid);
-    renderAll();
-    notice(n + "人を取り込みました");
+    showMergePreview(buildMergePlan(valid), file.name);
   }).catch(function(){ notice("ファイルの読み込みに失敗しました"); });
 });
 document.getElementById("file-ftz").addEventListener("change", function(e){
@@ -2317,7 +2533,7 @@ document.getElementById("file-ftz").addEventListener("change", function(e){
 /* ================= init ================= */
 loadData();
 showStorageNotice();
-if(!storageState.loadError && storageState.migrated) saveData();
+if(!storageState.loadError && (storageState.migrated || storageState.uidMigrated)) saveData();
 renderAll();
 updateSaveStatus();
 if(state.persons.length){
