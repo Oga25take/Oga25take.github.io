@@ -1012,7 +1012,67 @@ function computeUnifiedLayout(persons){
         var r = find(id);
         var arr = groups.get(r) || []; arr.push(id); groups.set(r, arr);
       });
-      var blocks = Array.from(groups.values()).map(function(gids){ return { ids: orderBlock(gids) }; });
+      var comps = Array.from(groups.values()).map(function(gids){ return orderBlock(gids); });
+      var compOf = new Map();
+      comps.forEach(function(cids, ci){ cids.forEach(function(id){ compOf.set(id, ci); }); });
+      var sibGroups = new Map();
+      ids.forEach(function(id){
+        var p = map.get(id); if(!p) return;
+        var key = null;
+        if(p.fatherId != null && p.motherId != null) key = "b" + Math.min(p.fatherId, p.motherId) + "-" + Math.max(p.fatherId, p.motherId);
+        else if(p.fatherId != null) key = "f" + p.fatherId;
+        else if(p.motherId != null) key = "m" + p.motherId;
+        if(!key) return;
+        var arr = sibGroups.get(key) || []; arr.push(p); sibGroups.set(key, arr);
+      });
+      var multiGroups = [];
+      sibGroups.forEach(function(kids, key){
+        if(kids.length < 2) return;
+        multiGroups.push({ key: key, kids: kids.slice().sort(bySibling) });
+      });
+      var cparent = comps.map(function(_, i){ return i; });
+      var cfind = function(x){ var r = x; for(;;){ var nxt = cparent[r]; if(nxt == null || nxt === r) return r; r = nxt; } };
+      multiGroups.forEach(function(g){
+        var first = compOf.get(g.kids[0].id);
+        g.kids.forEach(function(k){
+          var ci = compOf.get(k.id);
+          if(ci == null || first == null) return;
+          var ra = cfind(first), rb = cfind(ci);
+          if(ra !== rb) cparent[ra] = rb;
+        });
+      });
+      var merged = new Map();
+      comps.forEach(function(cids, ci){
+        var r = cfind(ci);
+        var arr = merged.get(r) || []; arr.push(ci); merged.set(r, arr);
+      });
+      function orderMerged(compIdxs){
+        if(compIdxs.length === 1) return comps[compIdxs[0]].slice();
+        var inBlock = new Set(compIdxs);
+        var remaining = new Set(compIdxs);
+        var out = [], appended = new Set();
+        function appendComp(ci){ if(ci == null || !remaining.has(ci)) return; remaining.delete(ci); appended.add(ci); comps[ci].forEach(function(id){ out.push(id); }); }
+        var cand = multiGroups.filter(function(g){ return g.kids.some(function(k){ return inBlock.has(compOf.get(k.id)); }); });
+        cand.sort(function(a, b){
+          var av = Math.min.apply(null, a.kids.map(function(k){ return visitOrder.get(k.id) || 0; }));
+          var bv = Math.min.apply(null, b.kids.map(function(k){ return visitOrder.get(k.id) || 0; }));
+          return av - bv;
+        });
+        cand.forEach(function(g){
+          var touches = g.kids.some(function(k){ return appended.has(compOf.get(k.id)); });
+          if(!touches && out.length) return;
+          g.kids.forEach(function(k){ appendComp(compOf.get(k.id)); });
+        });
+        cand.forEach(function(g){ g.kids.forEach(function(k){ appendComp(compOf.get(k.id)); }); });
+        var leftovers = Array.from(remaining).sort(function(a, b){
+          var av = Math.min.apply(null, comps[a].map(function(id){ return visitOrder.get(id) || 0; }));
+          var bv = Math.min.apply(null, comps[b].map(function(id){ return visitOrder.get(id) || 0; }));
+          return av - bv;
+        });
+        leftovers.forEach(appendComp);
+        return out;
+      }
+      var blocks = Array.from(merged.values()).map(function(compIdxs){ return { ids: orderMerged(compIdxs) }; });
       blocks.sort(function(a,b){
         return Math.min.apply(null, a.ids.map(function(id){ return visitOrder.get(id)||0; })) - Math.min.apply(null, b.ids.map(function(id){ return visitOrder.get(id)||0; }));
       });
