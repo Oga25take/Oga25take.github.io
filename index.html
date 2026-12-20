@@ -398,7 +398,7 @@ var LS_KEY = "kakeizu-web-persons-v1";
 var LS_BACKUP_KEY = LS_KEY + "-unreadable-backup";
 var DATA_VERSION = 2;
 var state = { persons: [], nextId: 1 };
-var storageState = { loadError: "", loadErrorRaw: "", saveError: false, lastSavedAt: null, loadedCount: 0, migrated: false, uidMigrated: false, nameMigrated: false, lsSavedAt: null };
+var storageState = { loadError: "", loadErrorRaw: "", saveError: false, lastSavedAt: null, loadedCount: 0, migrated: false, uidMigrated: false, nameMigrated: false, kanaMigrated: false, lsSavedAt: null };
 var lastSavedSnapshot = "";
 function stateSnapshot(){
   return JSON.stringify({ persons: state.persons, nextId: state.nextId });
@@ -453,6 +453,9 @@ function loadData(){
   /* Persons saved before the 姓/名 split have only "name": normalizePerson
      splits it, and nameMigrated makes init re-save in the new shape. */
   storageState.nameMigrated = d.persons.some(function(p){ return p && typeof p.id === "number" && !(typeof p.familyName === "string" && typeof p.givenName === "string"); });
+  /* Same for ふりがな: persons saved before the 姓/名ふりがな split have
+     only "nameKana", which normalizePerson splits. */
+  storageState.kanaMigrated = d.persons.some(function(p){ return p && typeof p.id === "number" && !(typeof p.familyNameKana === "string" && typeof p.givenNameKana === "string"); });
   state.persons = d.persons.filter(function(p){ return p && typeof p.id === "number" && (typeof p.name === "string" || typeof p.familyName === "string" || typeof p.givenName === "string"); }).map(normalizePerson);
   var mx = state.persons.reduce(function(m,p){ return Math.max(m,p.id); }, 0);
   state.nextId = (typeof d.nextId === "number" && d.nextId > mx) ? d.nextId : mx + 1;
@@ -617,7 +620,11 @@ function genUid(){
    derived display name ("姓 名", or whichever part exists) used by the
    tree, list, search and print views. Legacy records that only carry
    "name" are split here: "小笠原 健" -> 姓 小笠原 / 名 健, while a name
-   with no space (ふみ, ウメ, （名前未登録）) goes into 名 with 姓 empty. */
+   with no space (ふみ, ウメ, （名前未登録）) goes into 名 with 姓 empty.
+   ふりがな works the same way: familyNameKana / givenNameKana are stored
+   separately and "nameKana" is the derived "姓ふりがな 名ふりがな" (or
+   whichever part exists); a legacy single "nameKana" is split on spaces,
+   and one with no space goes into 名のふりがな with 姓のふりがな empty. */
 function splitPersonName(name){
   var parts = String(name || "").trim().split(/[\s\u3000]+/).filter(Boolean);
   if(!parts.length) return { familyName: "", givenName: "" };
@@ -634,10 +641,17 @@ function normalizePerson(p){
     var split = splitPersonName(p.name);
     familyName = split.familyName.slice(0,60); givenName = split.givenName.slice(0,60);
   }
+  var familyNameKana = typeof p.familyNameKana === "string" ? p.familyNameKana.trim().slice(0,60) : "";
+  var givenNameKana = typeof p.givenNameKana === "string" ? p.givenNameKana.trim().slice(0,60) : "";
+  if(!familyNameKana && !givenNameKana && p.nameKana){
+    var kanaSplit = splitPersonName(p.nameKana);
+    familyNameKana = kanaSplit.familyName.slice(0,60); givenNameKana = kanaSplit.givenName.slice(0,60);
+  }
   return {
     id: p.id, uid: (typeof p.uid === "string" && p.uid) ? p.uid : genUid(),
     familyName: familyName, givenName: givenName, name: joinPersonName(familyName, givenName),
-    nameKana: String(p.nameKana||""),
+    familyNameKana: familyNameKana, givenNameKana: givenNameKana,
+    nameKana: joinPersonName(familyNameKana, givenNameKana),
     gender: ["male","female","other","unknown"].indexOf(p.gender)>=0 ? p.gender : "unknown",
     birthDate: String(p.birthDate||""), deathDate: String(p.deathDate||""),
     birthPlace: String(p.birthPlace||""), notes: String(p.notes||""),
@@ -1475,7 +1489,7 @@ function renderFloats(){
   var srch = document.getElementById("float-search");
   if(ui.searchOpen){
     var q = ui.searchText.trim();
-    var results = (!q ? state.persons.slice(0,8) : state.persons.filter(function(p){ return p.name.indexOf(q)>=0 || p.nameKana.indexOf(q)>=0; }).slice(0,8));
+    var results = (!q ? state.persons.slice(0,8) : state.persons.filter(function(p){ return p.name.indexOf(q)>=0 || p.nameKana.indexOf(q)>=0 || p.familyNameKana.indexOf(q)>=0 || p.givenNameKana.indexOf(q)>=0; }).slice(0,8));
     srch.innerHTML = '<div class="menu-pop search-pop"><div class="srow"><input id="tree-search-input" aria-label="ツリーで人物を検索" placeholder="名前・ふりがなで検索" value="' + esc(ui.searchText) + '"/>' +
       '<button class="chip-btn" id="btn-search-close" aria-label="検索を閉じる">✕</button></div><ul>' +
       (results.length ? results.map(function(p){ return '<li><button data-pick="' + p.id + '"><b>' + esc(p.name) + '</b>' + (lifeSpan(p) ? ' <span style="font-size:12px;color:var(--dim)">' + esc(lifeSpan(p)) + '</span>' : '') + '</button></li>'; }).join("") : '<li class="none">見つかりませんでした</li>') +
@@ -1634,7 +1648,7 @@ function renderDetail(){
 function renderList(){
   var q = ui.listSearch.trim();
   var list = state.persons.slice();
-  if(q) list = list.filter(function(p){ return p.name.indexOf(q)>=0 || p.nameKana.indexOf(q)>=0 || p.birthPlace.indexOf(q)>=0; });
+  if(q) list = list.filter(function(p){ return p.name.indexOf(q)>=0 || p.nameKana.indexOf(q)>=0 || p.familyNameKana.indexOf(q)>=0 || p.givenNameKana.indexOf(q)>=0 || p.birthPlace.indexOf(q)>=0; });
   if(ui.sortKana) list.sort(function(a,b){ return (a.nameKana || a.name).localeCompare(b.nameKana || b.name, "ja"); });
   var map = personMap();
   var none = document.getElementById("list-none");
@@ -1732,7 +1746,7 @@ function addPerson(data, preset){
 function updatePerson(id, data){
   var map = personMap();
   var p = map.get(id); if(!p) return;
-  ["familyName","givenName","name","nameKana","gender","birthDate","deathDate","birthPlace","notes","fatherId","motherId","spouseIds","divorcedSpouseIds"].forEach(function(k){ p[k] = data[k]; });
+  ["familyName","givenName","name","familyNameKana","givenNameKana","nameKana","gender","birthDate","deathDate","birthPlace","notes","fatherId","motherId","spouseIds","divorcedSpouseIds"].forEach(function(k){ p[k] = data[k]; });
   if(p.fatherId === id) p.fatherId = null;
   if(p.motherId === id) p.motherId = null;
   syncSpouseLinks(p);
@@ -1753,7 +1767,8 @@ function importPersons(list){
   var staged = [];
   list.forEach(function(item){
     var p = normalizePerson({
-      id: state.nextId, uid: item.uid, familyName: item.familyName, givenName: item.givenName, name: item.name, nameKana: item.nameKana || "", gender: item.gender,
+      id: state.nextId, uid: item.uid, familyName: item.familyName, givenName: item.givenName, name: item.name,
+      familyNameKana: item.familyNameKana, givenNameKana: item.givenNameKana, nameKana: item.nameKana || "", gender: item.gender,
       birthDate: item.birthDate || "", deathDate: item.deathDate || "", birthPlace: item.birthPlace || "", notes: item.notes || "",
       fatherId: null, motherId: null, spouseIds: [], divorcedSpouseIds: [],
       siblingOrder: typeof item.siblingOrder === "number" ? item.siblingOrder : 0
@@ -1806,7 +1821,7 @@ function renderAll(){
 <script>
 "use strict";
 /* ================= person form ================= */
-var EMPTY_FORM = { familyName:"", givenName:"", nameKana:"", gender:"unknown", birthDate:"", birthDateRaw:"", deathDate:"", deathDateRaw:"", birthPlace:"", notes:"", fatherId:"", motherId:"", spouseIds:[], divorcedSpouseIds:[] };
+var EMPTY_FORM = { familyName:"", givenName:"", familyNameKana:"", givenNameKana:"", gender:"unknown", birthDate:"", birthDateRaw:"", deathDate:"", deathDateRaw:"", birthPlace:"", notes:"", fatherId:"", motherId:"", spouseIds:[], divorcedSpouseIds:[] };
 var formCtx = null;
 /* A full YYYY-MM-DD date can go straight into <input type="date">.
    Anything else already stored (year only, year-month, "1950年頃", ...)
@@ -1836,8 +1851,11 @@ function dateFieldHtml(label, id, value, raw, emptyNote){
 function personToForm(p){
   var parts = (typeof p.familyName === "string" || typeof p.givenName === "string")
     ? { familyName: p.familyName || "", givenName: p.givenName || "" } : splitPersonName(p.name);
+  var kanaParts = (typeof p.familyNameKana === "string" || typeof p.givenNameKana === "string")
+    ? { familyName: p.familyNameKana || "", givenName: p.givenNameKana || "" } : splitPersonName(p.nameKana);
   var birth = dateFormParts(p.birthDate), death = dateFormParts(p.deathDate);
-  return { familyName:parts.familyName, givenName:parts.givenName, nameKana:p.nameKana, gender:p.gender,
+  return { familyName:parts.familyName, givenName:parts.givenName,
+    familyNameKana:kanaParts.familyName, givenNameKana:kanaParts.givenName, gender:p.gender,
     birthDate:birth.value, birthDateRaw:birth.raw, deathDate:death.value, deathDateRaw:death.raw,
     birthPlace:p.birthPlace, notes:p.notes,
     fatherId: p.fatherId ? String(p.fatherId) : "", motherId: p.motherId ? String(p.motherId) : "",
@@ -1893,7 +1911,9 @@ function renderForm(title, submitLabel){
     '<div><label class="fl" for="f-family">姓</label><input type="text" id="f-family" value="' + esc(f.familyName) + '" placeholder="例：山田" autocomplete="family-name"/></div>' +
     '<div><label class="fl" for="f-given">名</label><input type="text" id="f-given" value="' + esc(f.givenName) + '" placeholder="例：太郎" autocomplete="given-name"/></div></div>' +
     '<p class="ferr hidden" id="f-name-err">姓か名のどちらかを入力してください</p></div>' +
-    '<div><label class="fl" for="f-kana">ふりがな</label><input type="text" id="f-kana" value="' + esc(f.nameKana) + '" placeholder="例：やまだ たろう"/></div>' +
+    '<div><span class="fl">ふりがな</span><div class="two-col">' +
+    '<div><label class="fl" for="f-kana-family">姓のふりがな</label><input type="text" id="f-kana-family" value="' + esc(f.familyNameKana) + '" placeholder="例：やまだ"/></div>' +
+    '<div><label class="fl" for="f-kana-given">名のふりがな</label><input type="text" id="f-kana-given" value="' + esc(f.givenNameKana) + '" placeholder="例：たろう"/></div></div></div>' +
     '<fieldset><legend class="fl">性別</legend><div class="gender-row" role="group" aria-label="性別">' +
     Object.keys(GENDER_LABEL).map(function(g){ return '<button type="button" data-gender="' + g + '" aria-pressed="' + (f.gender === g) + '">' + GENDER_LABEL[g] + '</button>'; }).join("") + '</div></fieldset>' +
     '<div class="two-col">' + dateFieldHtml("生年月日", "f-birth", f.birthDate, f.birthDateRaw, "") +
@@ -1972,7 +1992,8 @@ function renderForm(title, submitLabel){
     var data = {
       familyName: f2.familyName.trim().slice(0,60), givenName: f2.givenName.trim().slice(0,60),
       name: joinPersonName(f2.familyName, f2.givenName),
-      nameKana: f2.nameKana.trim().slice(0,60), gender: f2.gender,
+      familyNameKana: f2.familyNameKana.trim().slice(0,60), givenNameKana: f2.givenNameKana.trim().slice(0,60),
+      nameKana: joinPersonName(f2.familyNameKana, f2.givenNameKana), gender: f2.gender,
       /* A picked date wins; an untouched incomplete date is preserved. */
       birthDate: (f2.birthDate || f2.birthDateRaw || "").trim().slice(0,30),
       deathDate: (f2.deathDate || f2.deathDateRaw || "").trim().slice(0,30),
@@ -1997,7 +2018,8 @@ function readFormIntoCtx(){
   if(!formCtx) return;
   var z = document.getElementById("modal-zone");
   var v = function(id){ var el = z.querySelector("#" + id); return el ? el.value : ""; };
-  formCtx.f.familyName = v("f-family"); formCtx.f.givenName = v("f-given"); formCtx.f.nameKana = v("f-kana");
+  formCtx.f.familyName = v("f-family"); formCtx.f.givenName = v("f-given");
+  formCtx.f.familyNameKana = v("f-kana-family"); formCtx.f.givenNameKana = v("f-kana-given");
   formCtx.f.birthDate = v("f-birth"); formCtx.f.deathDate = v("f-death");
   formCtx.f.birthPlace = v("f-place"); formCtx.f.notes = v("f-notes");
   formCtx.f.fatherId = v("f-fatherId"); formCtx.f.motherId = v("f-motherId");
@@ -2105,7 +2127,9 @@ function parseFtzFile(file){
       persons.push({ id: raw.id, uid: "ftz:" + raw.id,
         familyName: raw.familyName.slice(0,60),
         givenName: (raw.givenName || (raw.familyName ? "" : "（名前未登録）")).slice(0,60),
-        name: raw.name.slice(0,60), nameKana: joinName(f[14] || "", f[15] || "").slice(0,60), gender: raw.gender,
+        name: raw.name.slice(0,60),
+        familyNameKana: (f[14] || "").trim().slice(0,60), givenNameKana: (f[15] || "").trim().slice(0,60),
+        nameKana: joinName(f[14] || "", f[15] || "").slice(0,60), gender: raw.gender,
         birthDate: birthDate, deathDate: deathDate, birthPlace: "", notes: notes, fatherId: fatherId, motherId: motherId,
         spouseIds: spouseMap.get(raw.id) || [], divorcedSpouseIds: divorcedSpouseMap.get(raw.id) || [], siblingOrder: siblingOrder });
     });
@@ -2186,6 +2210,11 @@ function buildMergePlan(list){
        merely because the local 姓/名 split differs from the split guess
        (e.g. a 姓-only person whose name has no space). */
     p._oldNameFormat = !(typeof item.familyName === "string" || typeof item.givenName === "string");
+    /* Same for a legacy single-field kana (only "nameKana"): it was split
+       by guess in normalizePerson, so diffPerson compares the combined
+       ふりがな instead of the split (matching keys already use the
+       combined nameKana, so legacy and split files match the same). */
+    p._oldKanaFormat = !(typeof item.familyNameKana === "string" || typeof item.givenNameKana === "string");
     if(!(typeof item.uid === "string" && item.uid)) p.uid = null;
     if((!p.spouseIds || !p.spouseIds.length) && typeof item.spouseId === "number") p.spouseIds = [item.spouseId];
     return p;
@@ -2265,7 +2294,9 @@ function diffPerson(local, inc, resolveRef){
   if(inc._oldNameFormat){
     if(mergeNameKey(local.name) !== mergeNameKey(inc.name)) changes.push("名前");
   } else if(local.familyName !== inc.familyName || local.givenName !== inc.givenName) changes.push("名前");
-  if(local.nameKana !== inc.nameKana) changes.push("ふりがな");
+  if(inc._oldKanaFormat){
+    if(mergeNameKey(local.nameKana) !== mergeNameKey(inc.nameKana)) changes.push("ふりがな");
+  } else if(local.familyNameKana !== inc.familyNameKana || local.givenNameKana !== inc.givenNameKana) changes.push("ふりがな");
   if(local.gender !== inc.gender) changes.push("性別");
   if(local.birthDate !== inc.birthDate) changes.push("生年月日");
   if(local.deathDate !== inc.deathDate) changes.push("没年月日");
@@ -2291,7 +2322,8 @@ function applyMerge(plan){
   var touched = [];
   plan.added.forEach(function(inc){
     var p = normalizePerson({
-      id: state.nextId, uid: inc.uid || undefined, familyName: inc.familyName, givenName: inc.givenName, name: inc.name, nameKana: inc.nameKana, gender: inc.gender,
+      id: state.nextId, uid: inc.uid || undefined, familyName: inc.familyName, givenName: inc.givenName, name: inc.name,
+      familyNameKana: inc.familyNameKana, givenNameKana: inc.givenNameKana, nameKana: inc.nameKana, gender: inc.gender,
       birthDate: inc.birthDate, deathDate: inc.deathDate, birthPlace: inc.birthPlace, notes: inc.notes,
       fatherId: null, motherId: null, spouseIds: [], divorcedSpouseIds: [], siblingOrder: inc.siblingOrder
     });
@@ -2325,7 +2357,12 @@ function applyMerge(plan){
     if(!(u.inc._oldNameFormat && mergeNameKey(p.name) === mergeNameKey(u.inc.name))){
       p.familyName = u.inc.familyName; p.givenName = u.inc.givenName; p.name = u.inc.name;
     }
-    p.nameKana = u.inc.nameKana; p.gender = u.inc.gender;
+    /* Keep the local 姓/名ふりがな split when a legacy file's combined
+       ふりがな is unchanged. */
+    if(!(u.inc._oldKanaFormat && mergeNameKey(p.nameKana) === mergeNameKey(u.inc.nameKana))){
+      p.familyNameKana = u.inc.familyNameKana; p.givenNameKana = u.inc.givenNameKana; p.nameKana = u.inc.nameKana;
+    }
+    p.gender = u.inc.gender;
     p.birthDate = u.inc.birthDate; p.deathDate = u.inc.deathDate;
     p.birthPlace = u.inc.birthPlace; p.notes = u.inc.notes;
     p.siblingOrder = u.inc.siblingOrder;
@@ -2629,7 +2666,7 @@ document.getElementById("file-ftz").addEventListener("change", function(e){
 /* ================= init ================= */
 loadData();
 showStorageNotice();
-if(!storageState.loadError && (storageState.migrated || storageState.uidMigrated || storageState.nameMigrated)) saveData();
+if(!storageState.loadError && (storageState.migrated || storageState.uidMigrated || storageState.nameMigrated || storageState.kanaMigrated)) saveData();
 renderAll();
 updateSaveStatus();
 if(state.persons.length){
