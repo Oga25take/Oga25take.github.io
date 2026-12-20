@@ -715,9 +715,23 @@ function buildNatalMarkers(persons, nodes, linkedIds){
 function bySibling(a,b){
   return (a.siblingOrder - b.siblingOrder) || (a.birthDate || "9999").localeCompare(b.birthDate || "9999") || (a.id - b.id);
 }
+function isDivorcedPair(a, b){
+  return !!(a && b && (((a.divorcedSpouseIds||[]).indexOf(b.id) >= 0) || ((b.divorcedSpouseIds||[]).indexOf(a.id) >= 0)));
+}
+/* The primary spouse is the current (not divorced) partner when there is
+   one, even if an earlier, divorced partner has more children together;
+   among partners of the same status the one with the most children wins.
+   Divorced partners are therefore always "additional" spouses, which the
+   layouts place on the opposite side of the primary couple. */
 function primarySpouseId(persons, p){
+  var sids = p.spouseIds || [];
+  if(!sids.length) return null;
+  if(sids.length === 1) return sids[0];
+  var map = new Map(persons.map(function(q){ return [q.id,q]; }));
+  var current = sids.filter(function(sid){ return !isDivorcedPair(p, map.get(sid)); });
+  var pool = current.length ? current : sids;
   var best = null, bestCount = -1;
-  (p.spouseIds||[]).forEach(function(sid){
+  pool.forEach(function(sid){
     var cnt = persons.reduce(function(n,c){ return n + (((c.fatherId===p.id && c.motherId===sid) || (c.motherId===p.id && c.fatherId===sid)) ? 1 : 0); }, 0);
     if(cnt > bestCount){ bestCount = cnt; best = sid; }
   });
@@ -755,13 +769,22 @@ function computeDescendantLayout(persons, roots, opts){
     return out;
   }
   function primaryIdOf(p, partnerIds){
+    var current = partnerIds.filter(function(sid){ return !isDivorcedPair(p, map.get(sid)); });
+    var pool = current.length ? current : partnerIds;
     var best = null, bestCount = -1;
-    partnerIds.forEach(function(sid){
+    pool.forEach(function(sid){
       var cnt = persons.reduce(function(n,c){ return n + (((c.fatherId===p.id && c.motherId===sid) || (c.motherId===p.id && c.fatherId===sid)) ? 1 : 0); }, 0);
       if(cnt > bestCount){ bestCount = cnt; best = sid; }
     });
     return best;
   }
+  /* Row order around a person: a divorced additional spouse (an earlier
+     marriage) goes on the LEFT of the person, so that spouse's children
+     also fall left of the primary couple's children (the older half-
+     siblings first). A non-divorced additional spouse stays on the right,
+     beyond the primary spouse. The primary spouse's own divorced former
+     partner goes on the far side of the primary spouse (outside the
+     couple), with their children dropping from that junction. */
   function planFor(p, partners, seen, depth){
     var kids = depth < maxDepth ? childrenOf(persons, p.id, null).filter(function(k){ return !seen.has(k.id); }).sort(bySibling) : [];
     var primaryId = partners.length ? primaryIdOf(p, partners.map(function(e){ return e.id; })) : null;
@@ -771,27 +794,57 @@ function computeDescendantLayout(persons, roots, opts){
     partners.forEach(function(e){
       if(e.id === primaryId) return;
       addIds.add(e.id);
-      additionals.push({ entry:e, kids: kids.filter(function(k){ return (k.fatherId===p.id ? k.motherId : k.fatherId) === e.id; }) });
+      var divorced = isDivorcedPair(p, map.get(e.id));
+      additionals.push({ entry:e, divorced:divorced, side: divorced ? "left" : "right",
+        kids: kids.filter(function(k){ return (k.fatherId===p.id ? k.motherId : k.fatherId) === e.id; }) });
     });
     var mainKids = kids.filter(function(k){
       var other = k.fatherId===p.id ? k.motherId : k.fatherId;
       return other == null || !addIds.has(other);
     });
-    return { primary:primary, additionals:additionals, mainKids:mainKids };
+    var primaryAdds = [];
+    if(primary){
+      var pp = map.get(primary.id);
+      if(pp){
+        (pp.spouseIds||[]).forEach(function(sid){
+          if(sid === p.id || sid === primary.id || addIds.has(sid) || !map.has(sid)) return;
+          if(!isDivorcedPair(pp, map.get(sid))) return;
+          var entry = null;
+          if(!seen.has(sid)){ entry = { id:sid, ref:false }; }
+          else if(depth < maxDepth && persons.some(function(c){
+            return ((c.fatherId===pp.id && c.motherId===sid) || (c.motherId===pp.id && c.fatherId===sid)) && !seen.has(c.id);
+          })){ entry = { id:sid, ref:true }; }
+          if(!entry) return;
+          var pkids = depth < maxDepth ? persons.filter(function(c){
+            return ((c.fatherId===pp.id && c.motherId===sid) || (c.motherId===pp.id && c.fatherId===sid)) && !seen.has(c.id);
+          }).sort(bySibling) : [];
+          primaryAdds.push({ entry:entry, divorced:true, side:"right", kids:pkids });
+        });
+      }
+    }
+    return { primary:primary, additionals:additionals, primaryAdds:primaryAdds, mainKids:mainKids };
   }
   function blockWidth(ws){ return ws.reduce(function(s,w){ return s+w; },0) + (ws.length>1 ? H_GAP*(ws.length-1) : 0); }
   function measurePlan(plan, seen, depth){
     var mainKidWs = plan.mainKids.map(function(k){ return measure(k.id, seen, depth+1); });
     var mainKidsW = blockWidth(mainKidWs);
-    var adds = plan.additionals.map(function(a){
+    function measureAdd(a){
       var kidWs = a.kids.map(function(k){ return measure(k.id, seen, depth+1); });
       var kidsW = blockWidth(kidWs);
       return { plan:a, kidWs:kidWs, kidsW:kidsW, colW: Math.max(NODE_W, kidsW) };
-    });
+    }
+    var leftAdds = plan.additionals.filter(function(a){ return a.side === "left"; }).map(measureAdd);
+    /* On the right, the primary spouse's former partner sits next to the
+       primary spouse, before any additional spouse of the person. */
+    var rightAdds = plan.primaryAdds.map(measureAdd)
+      .concat(plan.additionals.filter(function(a){ return a.side !== "left"; }).map(measureAdd));
     var rowW = plan.primary ? NODE_W*2 + SPOUSE_GAP : NODE_W;
     var mainZoneW = Math.max(rowW, mainKidsW);
-    var width = mainZoneW + adds.reduce(function(s,a){ return s + ADD_GAP + a.colW; }, 0);
-    return { mainKidWs:mainKidWs, mainKidsW:mainKidsW, adds:adds, rowW:rowW, mainZoneW:mainZoneW, width:width };
+    var leftW = leftAdds.reduce(function(s,a){ return s + ADD_GAP + a.colW; }, 0);
+    var rightW = rightAdds.reduce(function(s,a){ return s + ADD_GAP + a.colW; }, 0);
+    var width = leftW + mainZoneW + rightW;
+    return { mainKidWs:mainKidWs, mainKidsW:mainKidsW, leftAdds:leftAdds, rightAdds:rightAdds,
+      leftW:leftW, rightW:rightW, rowW:rowW, mainZoneW:mainZoneW, width:width };
   }
   function measure(id, seen, depth){
     if(seen.has(id)) return 0;
@@ -800,6 +853,7 @@ function computeDescendantLayout(persons, roots, opts){
     var partners = (depth < maxDepth || spousesAtLeaf) ? partnersOf(p, seen) : [];
     partners.forEach(function(e){ if(!e.ref) seen.add(e.id); });
     var plan = planFor(p, partners, seen, depth);
+    plan.primaryAdds.forEach(function(a){ if(!a.entry.ref) seen.add(a.entry.id); });
     return measurePlan(plan, seen, depth).width;
   }
   function place(id, depth, left, yBase){
@@ -808,10 +862,12 @@ function computeDescendantLayout(persons, roots, opts){
     var partners = (depth < maxDepth || spousesAtLeaf) ? partnersOf(p, visited) : [];
     partners.forEach(function(e){ if(!e.ref) visited.add(e.id); });
     var plan = planFor(p, partners, visited, depth);
+    plan.primaryAdds.forEach(function(a){ if(!a.entry.ref) visited.add(a.entry.id); });
     var mp = measurePlan(plan, new Set(visited), depth);
     var width = mp.width;
     var rowY = yBase + depth * LEVEL_H;
-    var rowX = left + (mp.mainZoneW - mp.rowW)/2;
+    var mainLeft = left + mp.leftW;
+    var rowX = mainLeft + (mp.mainZoneW - mp.rowW)/2;
     nodes.push({ id:id, x:rowX, y:rowY });
     var pCx = rowX + NODE_W/2;
     var lineEndCx = pCx;
@@ -819,14 +875,41 @@ function computeDescendantLayout(persons, roots, opts){
       var px = rowX + NODE_W + SPOUSE_GAP;
       var pcx = px + NODE_W/2;
       nodes.push({ id:plan.primary.id, x:px, y:rowY, ref: plan.primary.ref || undefined });
-      spouseLines.push({ cx1:pCx, cx2:pcx, cy: rowY + CIRCLE_CY, divorced: (p.divorcedSpouseIds||[]).indexOf(plan.primary.id) >= 0 });
+      spouseLines.push({ cx1:pCx, cx2:pcx, cy: rowY + CIRCLE_CY, divorced: isDivorcedPair(p, map.get(plan.primary.id)) });
       lineEndCx = pcx;
     }
+    /* Additional spouses on both sides, in the same generation row.
+       Left columns run up to the main zone; right columns start after it.
+       Each column is wide enough for that spouse's children, so the
+       children stay under their own parents' junction. */
+    var leftCols = [], cursorL = left;
+    mp.leftAdds.forEach(function(a){
+      leftCols.push({ a:a, colLeft:cursorL, spouseCx:cursorL + a.colW/2 });
+      cursorL += a.colW + ADD_GAP;
+    });
+    var rightCols = [], cursorR = mainLeft + mp.mainZoneW;
+    mp.rightAdds.forEach(function(a){
+      var colLeft = cursorR + ADD_GAP;
+      rightCols.push({ a:a, colLeft:colLeft, spouseCx:colLeft + a.colW/2 });
+      cursorR = colLeft + a.colW;
+    });
+    leftCols.forEach(function(col, i){
+      nodes.push({ id:col.a.plan.entry.id, x: col.spouseCx - NODE_W/2, y: rowY, ref: col.a.plan.entry.ref || undefined });
+      var neighborCx = i + 1 < leftCols.length ? leftCols[i+1].spouseCx : pCx;
+      spouseLines.push({ cx1:col.spouseCx, cx2:neighborCx, cy: rowY + CIRCLE_CY, divorced: col.a.plan.divorced });
+      col.segMidX = (col.spouseCx + neighborCx)/2;
+    });
+    rightCols.forEach(function(col){
+      nodes.push({ id:col.a.plan.entry.id, x: col.spouseCx - NODE_W/2, y: rowY, ref: col.a.plan.entry.ref || undefined });
+      spouseLines.push({ cx1:lineEndCx, cx2:col.spouseCx, cy: rowY + CIRCLE_CY, divorced: col.a.plan.divorced });
+      col.segMidX = (lineEndCx + col.spouseCx)/2;
+      lineEndCx = col.spouseCx;
+    });
     if(plan.mainKids.length){
       var barY = rowY + NODE_H + V_GAP/2;
       var dropX = plan.primary ? rowX + NODE_W + SPOUSE_GAP/2 : pCx;
       var startY = plan.primary ? rowY + CIRCLE_CY + 10 : rowY + CIRCLE_TOP + CIRCLE_R*2 + 2;
-      var kx = left + (mp.mainZoneW - mp.mainKidsW)/2;
+      var kx = mainLeft + (mp.mainZoneW - mp.mainKidsW)/2;
       plan.mainKids.forEach(function(k, ki){
         var kw = mp.mainKidWs[ki] != null ? mp.mainKidWs[ki] : NODE_W;
         var childCenter = kx + kw/2;
@@ -836,26 +919,19 @@ function computeDescendantLayout(persons, roots, opts){
         kx += kw + H_GAP;
       });
     }
-    var cursor = left + mp.mainZoneW;
-    mp.adds.forEach(function(a){
-      var spouseCx = cursor + ADD_GAP + a.colW/2;
-      nodes.push({ id:a.plan.entry.id, x: spouseCx - NODE_W/2, y: rowY, ref: a.plan.entry.ref || undefined });
-      spouseLines.push({ cx1:lineEndCx, cx2:spouseCx, cy: rowY + CIRCLE_CY, divorced: (p.divorcedSpouseIds||[]).indexOf(a.plan.entry.id) >= 0 });
-      var segMidX = (lineEndCx + spouseCx)/2;
-      lineEndCx = spouseCx;
-      if(a.kidWs.length){
-        var barY2 = rowY + NODE_H + V_GAP/2;
-        var kx2 = cursor + ADD_GAP + (a.colW - a.kidsW)/2;
-        a.plan.kids.forEach(function(k, ki){
-          var kw = a.kidWs[ki] != null ? a.kidWs[ki] : NODE_W;
-          var childCenter = kx2 + kw/2;
-          paths.push("M " + segMidX + " " + (rowY + CIRCLE_CY + 10) + " V " + barY2 + " H " + childCenter + " V " + (rowY + LEVEL_H + CIRCLE_TOP));
-          linked.add(k.id);
-          place(k.id, depth+1, kx2, yBase);
-          kx2 += kw + H_GAP;
-        });
-      }
-      cursor += ADD_GAP + a.colW;
+    leftCols.concat(rightCols).forEach(function(col){
+      var a = col.a;
+      if(!a.kidWs.length) return;
+      var barY2 = rowY + NODE_H + V_GAP/2;
+      var kx2 = col.colLeft + (a.colW - a.kidsW)/2;
+      a.plan.kids.forEach(function(k, ki){
+        var kw = a.kidWs[ki] != null ? a.kidWs[ki] : NODE_W;
+        var childCenter = kx2 + kw/2;
+        paths.push("M " + col.segMidX + " " + (rowY + CIRCLE_CY + 10) + " V " + barY2 + " H " + childCenter + " V " + (rowY + LEVEL_H + CIRCLE_TOP));
+        linked.add(k.id);
+        place(k.id, depth+1, kx2, yBase);
+        kx2 += kw + H_GAP;
+      });
     });
     return width;
   }
@@ -1019,6 +1095,16 @@ function computeUnifiedLayout(persons){
   gen.forEach(function(gv, id){ gen.set(id, gv - minGen); });
   maxGen -= minGen;
 
+  /* Order one spouse-connected block within a generation row. The primary
+     couple stays adjacent; a divorced additional spouse goes on the
+     opposite side of the primary spouse (outside the couple), so e.g.
+     ウメ ✕ 吉男 — ふみ ✕ 紺谷, and each former couple's children then fall
+     on that side of the primary couple's children. A non-divorced
+     additional spouse stays to the right, as before. When a block holds
+     more than one couple the primary couple is oriented husband-left /
+     wife-right, which is what puts the husband's former wife on the far
+     left and the wife's former husband on the far right. Simple couples
+     keep their previous order. */
   function orderBlock(ids){
     if(ids.length <= 1) return ids;
     var inBlock = new Set(ids);
@@ -1026,17 +1112,93 @@ function computeUnifiedLayout(persons){
     var first = ids[0]; if(first == null) return ids;
     var start = ids.find(function(id){ return spousesIn(id).length <= 1; });
     if(start == null) start = first;
-    var out = [], seen = new Set(), cur = start;
-    while(cur != null && !seen.has(cur)){
-      out.push(cur); seen.add(cur);
+    var baseline = [], seenB = new Set(), cur = start;
+    while(cur != null && !seenB.has(cur)){
+      baseline.push(cur); seenB.add(cur);
       var cp = map.get(cur);
-      var prim = cp ? primarySpouseId(persons, cp) : null;
-      var nexts = spousesIn(cur).filter(function(s){ return !seen.has(s); });
-      nexts.sort(function(a,b){ return (a===prim?0:1) - (b===prim?0:1); });
+      var prim0 = cp ? primarySpouseId(persons, cp) : null;
+      var nexts = spousesIn(cur).filter(function(s){ return !seenB.has(s); });
+      nexts.sort(function(a,b){ return (a===prim0?0:1) - (b===prim0?0:1); });
       cur = nexts.length ? nexts[0] : null;
     }
-    ids.forEach(function(id){ if(!seen.has(id)) out.push(id); });
-    return out;
+    ids.forEach(function(id){ if(!seenB.has(id)) baseline.push(id); });
+    if(ids.length === 2) return baseline;
+
+    var primOf = new Map(), edges = [], edgeSeen = new Set();
+    ids.forEach(function(id){
+      var p = map.get(id);
+      primOf.set(id, p ? primarySpouseId(persons, p) : null);
+      spousesIn(id).forEach(function(sid){
+        var key = Math.min(id, sid) + "-" + Math.max(id, sid);
+        if(!edgeSeen.has(key)){ edgeSeen.add(key); edges.push([id, sid]); }
+      });
+    });
+    var basePos = new Map(baseline.map(function(id, i){ return [id, i]; }));
+    function score(order){
+      var pos = new Map(order.map(function(id, i){ return [id, i]; }));
+      var pen = 0;
+      edges.forEach(function(e){
+        var d = Math.abs(pos.get(e[0]) - pos.get(e[1]));
+        if(d > 1) pen += 30 + (d - 1) * 10;
+      });
+      var primPairs = new Set();
+      ids.forEach(function(id){
+        var p = map.get(id); if(!p) return;
+        var prim = primOf.get(id);
+        if(prim == null || !inBlock.has(prim)) return;
+        var dPrim = Math.abs(pos.get(id) - pos.get(prim));
+        if(dPrim > 1) pen += 100 + (dPrim - 1) * 10;
+        var pairKey = Math.min(id, prim) + "-" + Math.max(id, prim);
+        /* Husband-left applies only to a mutual primary couple; a former
+           spouse whose ex has remarried also calls the ex "primary", and
+           orienting that pair the same way would push the ex back out to
+           the wrong side. */
+        if(primOf.get(prim) === id && !primPairs.has(pairKey)){
+          primPairs.add(pairKey);
+          var pp = map.get(prim);
+          var male = p.gender === "male" ? p : (pp && pp.gender === "male" ? pp : null);
+          var female = p.gender === "female" ? p : (pp && pp.gender === "female" ? pp : null);
+          if(male && female && pos.get(female.id) < pos.get(male.id)) pen += 60;
+        }
+        spousesIn(id).forEach(function(sid){
+          if(sid === prim) return;
+          if(isDivorcedPair(p, map.get(sid))){
+            if((pos.get(sid) - pos.get(id)) * (pos.get(prim) - pos.get(id)) > 0) pen += 80;
+            var d = Math.abs(pos.get(sid) - pos.get(id));
+            if(d > 1) pen += 20 + (d - 1) * 5;
+          } else {
+            if(pos.get(sid) < pos.get(id)) pen += 40;
+            var d2 = Math.abs(pos.get(sid) - pos.get(prim));
+            if(d2 > 1) pen += (d2 - 1) * 5;
+          }
+        });
+      });
+      return pen;
+    }
+    function displacement(order){
+      return order.reduce(function(s, id, i){ return s + Math.abs(i - (basePos.get(id) || 0)); }, 0);
+    }
+    var best = baseline, bestScore = score(baseline), bestDisp = 0;
+    function consider(order){
+      var s = score(order), d = displacement(order);
+      if(s < bestScore || (s === bestScore && d < bestDisp)){ best = order.slice(); bestScore = s; bestDisp = d; }
+    }
+    if(ids.length <= 8){
+      var rest = ids.slice(), prefix = [];
+      (function permute(){
+        if(!rest.length){ consider(prefix); return; }
+        for(var i = 0; i < rest.length; i++){
+          var id = rest.splice(i, 1)[0];
+          prefix.push(id);
+          permute();
+          prefix.pop();
+          rest.splice(i, 0, id);
+        }
+      })();
+    } else {
+      consider(baseline.slice().reverse());
+    }
+    return best;
   }
   var rowBlocks = new Map();
   (function(){
@@ -1898,8 +2060,13 @@ function renderForm(title, submitLabel){
     return state.persons.filter(function(c){ return (c.fatherId === editedPerson.id && c.motherId === n) || (c.motherId === editedPerson.id && c.fatherId === n); }).length;
   }
   var counts = f.spouseIds.map(spouseChildCount);
-  var primaryKey = f.spouseIds.length ? f.spouseIds[counts.indexOf(Math.max.apply(null, counts.concat([0])))] : undefined;
-  if(f.spouseIds.length && counts.length) primaryKey = f.spouseIds[counts.indexOf(Math.max.apply(null, counts))];
+  /* Same rule as the tree: a not-divorced partner is the primary spouse,
+     even if a divorced former partner has more children together. */
+  var primaryPool = f.spouseIds.filter(function(sid){ return f.divorcedSpouseIds.indexOf(sid) < 0; });
+  if(!primaryPool.length) primaryPool = f.spouseIds;
+  var primaryKey = primaryPool.length ? primaryPool.reduce(function(best, sid){
+    return counts[f.spouseIds.indexOf(sid)] > counts[f.spouseIds.indexOf(best)] ? sid : best;
+  }, primaryPool[0]) : undefined;
   function parentSelect(label, key){
     return '<div><label class="fl" for="f-' + key + '">' + label + '</label><select id="f-' + key + '"><option value="">（なし）</option>' +
       options.map(function(p){ return '<option value="' + p.id + '"' + (f[key] === String(p.id) ? " selected" : "") + '>' + esc(p.name) + (p.birthDate ? "（" + esc(p.birthDate) + "）" : "") + '</option>'; }).join("") + '</select></div>';
