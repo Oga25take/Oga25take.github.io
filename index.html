@@ -694,7 +694,8 @@ function notice(msg){
 /* ================= tree layout ================= */
 var NODE_W = 92, NODE_H = 90, CIRCLE_R = 26, CIRCLE_TOP = 6;
 var CIRCLE_CY = CIRCLE_TOP + CIRCLE_R;
-var H_GAP = 16, SPOUSE_GAP = 30, ADD_GAP = 36, V_GAP = 44;
+var H_GAP = 16, SPOUSE_GAP = 30, ADD_GAP = 54, GROUP_GAP = 54, V_GAP = 44;
+var FRAME_PAD_X = 10, FRAME_PAD_Y = 8;
 var LEVEL_H = NODE_H + V_GAP;
 
 function buildNatalMarkers(persons, nodes, linkedIds){
@@ -755,7 +756,7 @@ function computeDescendantLayout(persons, roots, opts){
   var rootsOnly = !!opts.rootsOnly;
   var originX = opts.originX || 0, originY = opts.originY || 0;
   var map = new Map(persons.map(function(p){ return [p.id,p]; }));
-  var nodes = [], paths = [], spouseLines = [], dots = [];
+  var nodes = [], paths = [], spouseLines = [], dots = [], groups = [];
   var linked = new Set(), visited = new Set();
 
   function partnersOf(p, seen){
@@ -778,13 +779,24 @@ function computeDescendantLayout(persons, roots, opts){
     });
     return best;
   }
-  /* Row order around a person: a divorced additional spouse (an earlier
-     marriage) goes on the LEFT of the person, so that spouse's children
-     also fall left of the primary couple's children (the older half-
-     siblings first). A non-divorced additional spouse stays on the right,
-     beyond the primary spouse. The primary spouse's own divorced former
-     partner goes on the far side of the primary spouse (outside the
-     couple), with their children dropping from that junction. */
+  /* Children are grouped by bloodline: the combination of father and
+     mother. Each group drops from its own parents' junction on its own
+     sibling line, with a clear gap (and, when a row holds more than one
+     group, a light frame) between groups, so half-siblings are never
+     mixed into one sibling row. A child with only one parent registered
+     forms that parent's own group; a child whose other parent is not a
+     listed spouse forms a group for that parent combination too.
+     Row order around a person: a divorced additional spouse (an earlier
+     marriage) goes on the outer side of the person, so that spouse's
+     children also fall outside the primary couple's children (the older
+     half-siblings first). A non-divorced additional spouse stays beyond
+     the primary spouse. The primary spouse's own divorced former partner
+     goes on the far side of the primary spouse (outside the couple),
+     with their children dropping from that junction. When either partner
+     has a former spouse, the primary couple is oriented husband-left /
+     wife-right, so the row reads the same from either partner, e.g.
+     ウメ ✕ 吉男 — ふみ ✕ 紺谷 with the children groups 義子 / 美代子たち /
+     紺谷たち in that order. */
   function planFor(p, partners, seen, depth){
     var kids = depth < maxDepth ? childrenOf(persons, p.id, null).filter(function(k){ return !seen.has(k.id); }).sort(bySibling) : [];
     var primaryId = partners.length ? primaryIdOf(p, partners.map(function(e){ return e.id; })) : null;
@@ -795,12 +807,8 @@ function computeDescendantLayout(persons, roots, opts){
       if(e.id === primaryId) return;
       addIds.add(e.id);
       var divorced = isDivorcedPair(p, map.get(e.id));
-      additionals.push({ entry:e, divorced:divorced, side: divorced ? "left" : "right",
+      additionals.push({ entry:e, divorced:divorced,
         kids: kids.filter(function(k){ return (k.fatherId===p.id ? k.motherId : k.fatherId) === e.id; }) });
-    });
-    var mainKids = kids.filter(function(k){
-      var other = k.fatherId===p.id ? k.motherId : k.fatherId;
-      return other == null || !addIds.has(other);
     });
     var primaryAdds = [];
     if(primary){
@@ -816,34 +824,69 @@ function computeDescendantLayout(persons, roots, opts){
           })){ entry = { id:sid, ref:true }; }
           if(!entry) return;
           var pkids = depth < maxDepth ? persons.filter(function(c){
-            return ((c.fatherId===pp.id && c.motherId===sid) || (c.motherId===pp.id && c.fatherId===sid)) && !seen.has(c.id);
+            return ((c.fatherId===pp.id && c.motherId===sid) || (c.motherId===pp.id && c.fatherId===sid)) &&
+              c.fatherId !== p.id && c.motherId !== p.id && !seen.has(c.id);
           }).sort(bySibling) : [];
-          primaryAdds.push({ entry:entry, divorced:true, side:"right", kids:pkids });
+          primaryAdds.push({ entry:entry, divorced:true, kids:pkids });
         });
       }
     }
-    return { primary:primary, additionals:additionals, primaryAdds:primaryAdds, mainKids:mainKids };
+    var primaryPerson = primary ? map.get(primary.id) : null;
+    var swapped = !!(primaryPerson && p.gender === "female" && primaryPerson.gender === "male" &&
+      (additionals.length || primaryAdds.length));
+    additionals.forEach(function(a){
+      a.side = a.divorced ? (swapped ? "right" : "left") : (swapped ? "left" : "right");
+    });
+    primaryAdds.forEach(function(a){ a.side = swapped ? "left" : "right"; });
+    /* Bloodline groups under the primary couple / the person alone:
+       the primary couple's children, then one group per other parent
+       combination (including single-parent children). */
+    var mainGroups = [], groupByKey = new Map();
+    function groupFor(key, kind, otherId){
+      var g = groupByKey.get(key);
+      if(!g){ g = { kind:kind, otherId:otherId, kids:[] }; groupByKey.set(key, g); mainGroups.push(g); }
+      return g;
+    }
+    kids.forEach(function(k){
+      var other = k.fatherId===p.id ? k.motherId : k.fatherId;
+      if(other != null && addIds.has(other)) return;
+      if(primary && other === primary.id) groupFor("primary", "primary", other).kids.push(k);
+      else if(other == null) groupFor("single", "single", null).kids.push(k);
+      else groupFor("other:" + other, "other", other).kids.push(k);
+    });
+    mainGroups.sort(function(a,b){
+      return ((a.kind === "primary" ? 0 : 1) - (b.kind === "primary" ? 0 : 1));
+    });
+    return { primary:primary, additionals:additionals, primaryAdds:primaryAdds, mainGroups:mainGroups, swapped:swapped };
   }
   function blockWidth(ws){ return ws.reduce(function(s,w){ return s+w; },0) + (ws.length>1 ? H_GAP*(ws.length-1) : 0); }
   function measurePlan(plan, seen, depth){
-    var mainKidWs = plan.mainKids.map(function(k){ return measure(k.id, seen, depth+1); });
-    var mainKidsW = blockWidth(mainKidWs);
+    var mainGroups = plan.mainGroups.map(function(g){
+      var kidWs = g.kids.map(function(k){ return measure(k.id, seen, depth+1); });
+      return { plan:g, kidWs:kidWs, kidsW:blockWidth(kidWs) };
+    });
+    var mainGroupsW = mainGroups.length
+      ? mainGroups.reduce(function(s,g){ return s + g.kidsW; }, 0) + GROUP_GAP*(mainGroups.length-1)
+      : 0;
     function measureAdd(a){
       var kidWs = a.kids.map(function(k){ return measure(k.id, seen, depth+1); });
       var kidsW = blockWidth(kidWs);
       return { plan:a, kidWs:kidWs, kidsW:kidsW, colW: Math.max(NODE_W, kidsW) };
     }
-    var leftAdds = plan.additionals.filter(function(a){ return a.side === "left"; }).map(measureAdd);
-    /* On the right, the primary spouse's former partner sits next to the
-       primary spouse, before any additional spouse of the person. */
-    var rightAdds = plan.primaryAdds.map(measureAdd)
-      .concat(plan.additionals.filter(function(a){ return a.side !== "left"; }).map(measureAdd));
+    /* The primary spouse's former partner sits next to the primary
+       spouse, before any additional spouse of the person on that side. */
+    var leftAdds = (plan.swapped
+      ? plan.additionals.filter(function(a){ return a.side === "left"; }).concat(plan.primaryAdds)
+      : plan.additionals.filter(function(a){ return a.side === "left"; })).map(measureAdd);
+    var rightAdds = (plan.swapped
+      ? plan.additionals.filter(function(a){ return a.side === "right"; })
+      : plan.primaryAdds.concat(plan.additionals.filter(function(a){ return a.side === "right"; }))).map(measureAdd);
     var rowW = plan.primary ? NODE_W*2 + SPOUSE_GAP : NODE_W;
-    var mainZoneW = Math.max(rowW, mainKidsW);
+    var mainZoneW = Math.max(rowW, mainGroupsW);
     var leftW = leftAdds.reduce(function(s,a){ return s + ADD_GAP + a.colW; }, 0);
     var rightW = rightAdds.reduce(function(s,a){ return s + ADD_GAP + a.colW; }, 0);
     var width = leftW + mainZoneW + rightW;
-    return { mainKidWs:mainKidWs, mainKidsW:mainKidsW, leftAdds:leftAdds, rightAdds:rightAdds,
+    return { mainGroups:mainGroups, mainGroupsW:mainGroupsW, leftAdds:leftAdds, rightAdds:rightAdds,
       leftW:leftW, rightW:rightW, rowW:rowW, mainZoneW:mainZoneW, width:width };
   }
   function measure(id, seen, depth){
@@ -868,16 +911,20 @@ function computeDescendantLayout(persons, roots, opts){
     var rowY = yBase + depth * LEVEL_H;
     var mainLeft = left + mp.leftW;
     var rowX = mainLeft + (mp.mainZoneW - mp.rowW)/2;
-    nodes.push({ id:id, x:rowX, y:rowY });
-    var pCx = rowX + NODE_W/2;
-    var lineEndCx = pCx;
+    /* Husband-left when swapped (see planFor); otherwise the person is
+       on the left and the primary spouse on the right, as before. */
+    var personX = plan.swapped && plan.primary ? rowX + NODE_W + SPOUSE_GAP : rowX;
+    nodes.push({ id:id, x:personX, y:rowY });
+    var pCx = personX + NODE_W/2;
+    var primaryCx = pCx;
     if(plan.primary){
-      var px = rowX + NODE_W + SPOUSE_GAP;
-      var pcx = px + NODE_W/2;
+      var px = plan.swapped ? rowX : rowX + NODE_W + SPOUSE_GAP;
+      primaryCx = px + NODE_W/2;
       nodes.push({ id:plan.primary.id, x:px, y:rowY, ref: plan.primary.ref || undefined });
-      spouseLines.push({ cx1:pCx, cx2:pcx, cy: rowY + CIRCLE_CY, divorced: isDivorcedPair(p, map.get(plan.primary.id)) });
-      lineEndCx = pcx;
+      spouseLines.push({ cx1:Math.min(pCx, primaryCx), cx2:Math.max(pCx, primaryCx), cy: rowY + CIRCLE_CY, divorced: isDivorcedPair(p, map.get(plan.primary.id)) });
     }
+    var leftNeighborCx = plan.primary && plan.swapped ? primaryCx : pCx;
+    var lineEndCx = plan.primary && !plan.swapped ? primaryCx : pCx;
     /* Additional spouses on both sides, in the same generation row.
        Left columns run up to the main zone; right columns start after it.
        Each column is wide enough for that spouse's children, so the
@@ -895,7 +942,7 @@ function computeDescendantLayout(persons, roots, opts){
     });
     leftCols.forEach(function(col, i){
       nodes.push({ id:col.a.plan.entry.id, x: col.spouseCx - NODE_W/2, y: rowY, ref: col.a.plan.entry.ref || undefined });
-      var neighborCx = i + 1 < leftCols.length ? leftCols[i+1].spouseCx : pCx;
+      var neighborCx = i + 1 < leftCols.length ? leftCols[i+1].spouseCx : leftNeighborCx;
       spouseLines.push({ cx1:col.spouseCx, cx2:neighborCx, cy: rowY + CIRCLE_CY, divorced: col.a.plan.divorced });
       col.segMidX = (col.spouseCx + neighborCx)/2;
     });
@@ -905,32 +952,69 @@ function computeDescendantLayout(persons, roots, opts){
       col.segMidX = (lineEndCx + col.spouseCx)/2;
       lineEndCx = col.spouseCx;
     });
-    if(plan.mainKids.length){
-      var barY = rowY + NODE_H + V_GAP/2;
-      var dropX = plan.primary ? rowX + NODE_W + SPOUSE_GAP/2 : pCx;
-      var startY = plan.primary ? rowY + CIRCLE_CY + 10 : rowY + CIRCLE_TOP + CIRCLE_R*2 + 2;
-      var kx = mainLeft + (mp.mainZoneW - mp.mainKidsW)/2;
-      plan.mainKids.forEach(function(k, ki){
-        var kw = mp.mainKidWs[ki] != null ? mp.mainKidWs[ki] : NODE_W;
-        var childCenter = kx + kw/2;
-        paths.push("M " + dropX + " " + startY + " V " + barY + " H " + childCenter + " V " + (rowY + LEVEL_H + CIRCLE_TOP));
-        linked.add(k.id);
-        place(k.id, depth+1, kx, yBase);
-        kx += kw + H_GAP;
-      });
-    }
+    /* Bloodline groups: each drops from its own parents' junction on
+       its own sibling line, with a light frame around the group's
+       children row when several groups share the row. Sibling lines
+       whose horizontal spans overlap are put on staggered lanes so
+       they never merge into one line; spans that do not overlap (the
+       former-marriage groups on either side of the primary group)
+       share the upper lane, above the primary group's line, so no
+       line crosses another group's child drops. */
+    var pending = [];
+    var gx = mainLeft + (mp.mainZoneW - mp.mainGroupsW)/2;
+    mp.mainGroups.forEach(function(g){
+      if(g.plan.kids.length){
+        var isPrimaryGroup = g.plan.kind === "primary" && !!plan.primary;
+        pending.push({
+          dropX: isPrimaryGroup ? (pCx + primaryCx)/2 : pCx,
+          startY: isPrimaryGroup ? rowY + CIRCLE_CY + 10 : rowY + CIRCLE_TOP + CIRCLE_R*2 + 2,
+          kids:g.plan.kids, kidWs:g.kidWs, kidsW:g.kidsW, groupLeft:gx });
+      }
+      gx += g.kidsW + GROUP_GAP;
+    });
     leftCols.concat(rightCols).forEach(function(col){
       var a = col.a;
-      if(!a.kidWs.length) return;
-      var barY2 = rowY + NODE_H + V_GAP/2;
-      var kx2 = col.colLeft + (a.colW - a.kidsW)/2;
-      a.plan.kids.forEach(function(k, ki){
-        var kw = a.kidWs[ki] != null ? a.kidWs[ki] : NODE_W;
-        var childCenter = kx2 + kw/2;
-        paths.push("M " + col.segMidX + " " + (rowY + CIRCLE_CY + 10) + " V " + barY2 + " H " + childCenter + " V " + (rowY + LEVEL_H + CIRCLE_TOP));
-        linked.add(k.id);
-        place(k.id, depth+1, kx2, yBase);
-        kx2 += kw + H_GAP;
+      if(!a.plan.kids.length) return;
+      pending.push({
+        dropX: col.segMidX, startY: rowY + CIRCLE_CY + 10,
+        kids:a.plan.kids, kidWs:a.kidWs, kidsW:a.kidsW,
+        groupLeft: col.colLeft + (a.colW - a.kidsW)/2 });
+    });
+    var totalGroups = pending.length;
+    pending.forEach(function(d){
+      d.centers = [];
+      var kx = d.groupLeft;
+      d.kids.forEach(function(k, ki){
+        var kw = d.kidWs[ki] != null ? d.kidWs[ki] : NODE_W;
+        d.centers.push({ kid:k, left:kx, cx:kx + kw/2 });
+        kx += kw + H_GAP;
+      });
+      d.lo = Math.min.apply(null, [d.dropX].concat(d.centers.map(function(c){ return c.cx; })));
+      d.hi = Math.max.apply(null, [d.dropX].concat(d.centers.map(function(c){ return c.cx; })));
+    });
+    var laneEnds = [];
+    pending.slice().sort(function(a,b){ return a.lo - b.lo; }).forEach(function(d){
+      var lane = 0;
+      while(lane < laneEnds.length && d.lo <= laneEnds[lane] + 8) lane += 1;
+      d.lane = lane;
+      laneEnds[lane] = d.hi;
+    });
+    var maxLane = laneEnds.length - 1;
+    var laneStep = maxLane > 0 ? Math.min(11, 28/maxLane) : 0;
+    pending.forEach(function(d){
+      var barY = rowY + NODE_H + V_GAP/2 + (d.lane - maxLane/2) * laneStep;
+      var childTop = rowY + LEVEL_H + CIRCLE_TOP;
+      paths.push("M " + d.dropX + " " + d.startY + " V " + barY);
+      if(d.hi - d.lo > 0.5) paths.push("M " + d.lo + " " + barY + " H " + d.hi);
+      if(totalGroups >= 2){
+        dots.push({ x:d.dropX, y:barY });
+        groups.push({ x:d.groupLeft - FRAME_PAD_X, y:rowY + LEVEL_H - FRAME_PAD_Y,
+          w:d.kidsW + FRAME_PAD_X*2, h:NODE_H + FRAME_PAD_Y*2 });
+      }
+      d.centers.forEach(function(c){
+        paths.push("M " + c.cx + " " + barY + " V " + childTop);
+        linked.add(c.kid.id);
+        place(c.kid.id, depth+1, c.left, yBase);
       });
     });
     return width;
@@ -948,7 +1032,7 @@ function computeDescendantLayout(persons, roots, opts){
   roots.forEach(placeRoot);
   if(!rootsOnly){ persons.forEach(placeRoot); }
   var height = nodes.reduce(function(m,n){ return Math.max(m, n.y + NODE_H); }, 0);
-  return { nodes:nodes, paths:paths, spouseLines:spouseLines, dots:dots, natalMarkers: buildNatalMarkers(persons, nodes, linked), linkedIds: Array.from(linked), width: originX + Math.max(maxWidth, NODE_W), height:height };
+  return { nodes:nodes, paths:paths, spouseLines:spouseLines, dots:dots, groups:groups, natalMarkers: buildNatalMarkers(persons, nodes, linked), linkedIds: Array.from(linked), width: originX + Math.max(maxWidth, NODE_W), height:height };
 }
 
 function computeCenteredLayout(persons, center, ancDepth, descOpts){
@@ -1019,7 +1103,7 @@ function computeCenteredLayout(persons, center, ancDepth, descOpts){
   var idxToId = new Map([[1, center.id]]);
   entries.forEach(function(e){ idxToId.set(e.idx, e.person.id); });
   byChild.forEach(function(_, childIdx){ var cid = idxToId.get(childIdx); if(cid != null) linked.add(cid); });
-  return { nodes:nodes, paths:paths, spouseLines:spouseLines, dots:dots, natalMarkers: buildNatalMarkers(persons, nodes, linked), linkedIds: Array.from(linked), width:width, height: desc.height };
+  return { nodes:nodes, paths:paths, spouseLines:spouseLines, dots:dots, groups:desc.groups || [], natalMarkers: buildNatalMarkers(persons, nodes, linked), linkedIds: Array.from(linked), width:width, height: desc.height };
 }
 </script>
 <script>
@@ -1029,7 +1113,7 @@ function computeUnifiedLayout(persons){
   var U_LEVEL = LEVEL_H + 36;
   var map = new Map(persons.map(function(p){ return [p.id,p]; }));
   var nodes = [], paths = [], spouseLines = [], dots = [];
-  if(!persons.length) return { nodes:nodes, paths:paths, spouseLines:spouseLines, dots:dots, natalMarkers:[], linkedIds:[], width:NODE_W, height:NODE_H };
+  if(!persons.length) return { nodes:nodes, paths:paths, spouseLines:spouseLines, dots:dots, groups:[], natalMarkers:[], linkedIds:[], width:NODE_W, height:NODE_H };
 
   var childrenMap = new Map();
   persons.forEach(function(p){
@@ -1338,10 +1422,41 @@ function computeUnifiedLayout(persons){
   }
 
   function blockW(b){ return b.ids.length * NODE_W + (b.ids.length-1) * H_GAP; }
+  /* Bloodline groups in the overall view: children are already split by
+     father+mother combination (see fams below, one sibling line per
+     combination on its own lane), and adjacent blocks that hold
+     half-siblings -- same one parent, different other parent -- get a
+     clearly wider gap so the groups read as separate frames of
+     children even without drawn borders. */
+  function blockParentSets(b){
+    if(b._psets) return b._psets;
+    var out = [];
+    b.ids.forEach(function(id){
+      var pp = map.get(id); if(!pp) return;
+      var parents = [pp.fatherId, pp.motherId].filter(function(v){ return v != null && map.has(v); });
+      if(parents.length) out.push({ key:parents.slice().sort(function(x,y){ return x-y; }).join("-"), parents:parents });
+    });
+    b._psets = out;
+    return out;
+  }
+  function halfSiblingBlocks(a, b){
+    var as = blockParentSets(a), bs = blockParentSets(b);
+    for(var i = 0; i < as.length; i++){
+      for(var j = 0; j < bs.length; j++){
+        if(as[i].key === bs[j].key) continue;
+        var shared = as[i].parents.some(function(v){ return bs[j].parents.indexOf(v) >= 0; });
+        if(shared) return true;
+      }
+    }
+    return false;
+  }
   var rowLefts = new Map();
   rowBlocks.forEach(function(blocks, g){
-    var cur = 0, m = new Map();
-    blocks.forEach(function(b){ m.set(b, cur); cur += blockW(b) + H_GAP*3.5; });
+    var cur = 0, m = new Map(), prev = null;
+    blocks.forEach(function(b){
+      if(prev) cur += halfSiblingBlocks(prev, b) ? GROUP_GAP + FRAME_PAD_X*2 : H_GAP*3.5;
+      m.set(b, cur); cur += blockW(b); prev = b;
+    });
     rowLefts.set(g, m);
   });
   function centerOf(id){
@@ -1372,12 +1487,14 @@ function computeUnifiedLayout(persons){
         var curCenter = (mm.get(b)||0) + blockW(b)/2;
         mm.set(b, (mm.get(b)||0) + (target - curCenter) * 0.6);
       });
-      var prevRight = -Infinity;
+      var prevRight = -Infinity, prevBlock = null;
       bl.forEach(function(b){
         var l = mm.get(b)||0;
-        var nl = prevRight === -Infinity ? l : Math.max(l, prevRight + H_GAP*2.2);
+        var gap = prevBlock && halfSiblingBlocks(prevBlock, b) ? GROUP_GAP + FRAME_PAD_X*2 : H_GAP*2.2;
+        var nl = prevRight === -Infinity ? l : Math.max(l, prevRight + gap);
         mm.set(b, nl);
         prevRight = nl + blockW(b);
+        prevBlock = b;
       });
       var firstB = bl[0];
       if(firstB){
@@ -1449,12 +1566,25 @@ function computeUnifiedLayout(persons){
     group.sort(function(a,b){ return a.dropX - b.dropX; });
     var laneAreaTop = (group[0] ? group[0].parentBottomY : 0) + 5;
     var laneAreaH = U_LEVEL - NODE_H - 14;
-    var step = group.length > 1 ? Math.min(11, laneAreaH / group.length) : 0;
-    group.forEach(function(gm, lane){
-      var barY = group.length > 1 ? laneAreaTop + step*(lane + 0.5) : laneAreaTop + laneAreaH/2;
+    /* One sibling line per father+mother combination; lines whose
+       spans overlap go on staggered lanes, disjoint spans share a
+       lane, so half-sibling groups never read as one sibling line. */
+    group.forEach(function(gm){
       var childCxs = gm.fam.children.map(function(c){ return cxOf(c.id); });
-      var lo = Math.min.apply(null, [gm.dropX].concat(childCxs));
-      var hi = Math.max.apply(null, [gm.dropX].concat(childCxs));
+      gm.lo = Math.min.apply(null, [gm.dropX].concat(childCxs));
+      gm.hi = Math.max.apply(null, [gm.dropX].concat(childCxs));
+    });
+    var laneEnds = [];
+    group.slice().sort(function(a,b){ return a.lo - b.lo; }).forEach(function(gm){
+      var lane = 0;
+      while(lane < laneEnds.length && gm.lo <= laneEnds[lane] + 8) lane += 1;
+      gm.lane = lane;
+      laneEnds[lane] = gm.hi;
+    });
+    var step = laneEnds.length > 1 ? Math.min(11, laneAreaH / laneEnds.length) : 0;
+    group.forEach(function(gm){
+      var barY = laneEnds.length > 1 ? laneAreaTop + step*(gm.lane + 0.5) : laneAreaTop + laneAreaH/2;
+      var lo = gm.lo, hi = gm.hi;
       paths.push("M " + gm.dropX + " " + gm.startY + " V " + barY);
       if(hi - lo > 0.5) paths.push("M " + lo + " " + barY + " H " + hi);
       gm.fam.children.forEach(function(child){
@@ -1473,14 +1603,14 @@ function computeUnifiedLayout(persons){
   });
 
   var height = nodes.reduce(function(mx,n){ return Math.max(mx, n.y + NODE_H); }, NODE_H);
-  return { nodes:nodes, paths:paths, spouseLines:spouseLines, dots:dots, natalMarkers: buildNatalMarkers(persons, nodes, linked), linkedIds: Array.from(linked), width: Math.max(width, NODE_W), height: height };
+  return { nodes:nodes, paths:paths, spouseLines:spouseLines, dots:dots, groups:[], natalMarkers: buildNatalMarkers(persons, nodes, linked), linkedIds: Array.from(linked), width: Math.max(width, NODE_W), height: height };
 }
 </script>
 <script>
 "use strict";
 /* ================= SVG rendering ================= */
-var PAL_MAIN = { surface:"var(--surface)", text:"var(--text)", dim:"var(--dim)", male:"var(--male)", female:"var(--female)", unknown:"#9AA0A3", halo:"#E8871E", line:"#9A948A", bg:"transparent" };
-var PAL_PRINT = { surface:"#FFFFFF", text:"#1E2228", dim:"#6B6558", male:"#2F7E8F", female:"#D96F1E", unknown:"#8E9296", halo:"#E8871E", line:"#7A766C", bg:"#FFFFFF" };
+var PAL_MAIN = { surface:"var(--surface)", text:"var(--text)", dim:"var(--dim)", male:"var(--male)", female:"var(--female)", unknown:"#9AA0A3", halo:"#E8871E", line:"#9A948A", frame:"var(--gold)", frameFill:"var(--surface2)", bg:"transparent" };
+var PAL_PRINT = { surface:"#FFFFFF", text:"#1E2228", dim:"#6B6558", male:"#2F7E8F", female:"#D96F1E", unknown:"#8E9296", halo:"#E8871E", line:"#7A766C", frame:"#A8843C", frameFill:"#F3ECDC", bg:"#FFFFFF" };
 var clipSeq = 0;
 function treeSvg(layout, persons, palette, opts){
   opts = opts || {};
@@ -1493,6 +1623,9 @@ function treeSvg(layout, persons, palette, opts){
   out.push('<svg ' + (opts.svgId ? 'id="' + opts.svgId + '" ' : '') + 'viewBox="0 0 ' + w + ' ' + h + '"' + (opts.fluid ? ' width="100%"' : ' width="' + w + '" height="' + h + '"') + ' style="background:' + palette.bg + ';display:block" role="img" aria-label="家系図ツリー">');
   out.push('<defs><clipPath id="' + clipId + '"><circle cx="' + cx + '" cy="' + CIRCLE_CY + '" r="' + CIRCLE_R + '"/></clipPath></defs>');
   out.push('<g transform="translate(' + pad + ',' + pad + ')">');
+  (layout.groups||[]).forEach(function(g){
+    out.push('<rect x="' + g.x + '" y="' + g.y + '" width="' + g.w + '" height="' + g.h + '" rx="12" fill="' + palette.frameFill + '" fill-opacity="0.45" stroke="' + palette.frame + '" stroke-opacity="0.65" stroke-width="1.3"/>');
+  });
   layout.paths.forEach(function(d){ out.push('<path d="' + d + '" fill="none" stroke="' + palette.line + '" stroke-width="1.6"/>'); });
   (layout.dots||[]).forEach(function(d){ out.push('<circle cx="' + d.x + '" cy="' + d.y + '" r="4.4" fill="' + palette.line + '" stroke="' + palette.surface + '" stroke-width="1.6"/>'); });
   layout.spouseLines.forEach(function(s){
@@ -1549,6 +1682,7 @@ function treeSvg(layout, persons, palette, opts){
 function legendHtml(lineColor){
   return '<span class="item"><svg width="34" height="6" aria-hidden="true"><line x1="1" y1="3" x2="33" y2="3" stroke="' + lineColor + '" stroke-width="1.8"/></svg>婚姻中</span>' +
     '<span class="item"><svg width="34" height="6" aria-hidden="true"><line x1="1" y1="3" x2="33" y2="3" stroke="' + lineColor + '" stroke-width="1.8" stroke-dasharray="4 3"/></svg>離婚</span>' +
+    '<span class="item"><svg width="22" height="14" aria-hidden="true"><rect x="1" y="1" width="20" height="12" rx="3" fill="none" stroke="' + lineColor + '" stroke-width="1.4"/></svg>枠内は同じ両親の子</span>' +
     '<span class="item"><svg width="14" height="16" aria-hidden="true"><line x1="7" y1="16" x2="7" y2="7" stroke="' + lineColor + '" stroke-width="1.8"/><circle cx="7" cy="4" r="3.6" fill="' + lineColor + '"/></svg>● 別の家系（実家）にも登録あり</span>' +
     '<span class="item"><svg width="34" height="10" aria-hidden="true"><line x1="1" y1="5" x2="33" y2="5" stroke="' + lineColor + '" stroke-width="1.8"/><circle cx="17" cy="5" r="3.6" fill="' + lineColor + '"/></svg>● 実家の兄弟線とのつながり</span>';
 }
