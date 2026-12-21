@@ -76,6 +76,15 @@ section.page{padding:0}
 .treebar{padding:12px 16px 0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
 .viewport{position:relative;margin:12px 12px 0;height:64vh;min-height:340px;overflow:hidden;border-radius:16px;border:1px solid var(--border);background:var(--surface);touch-action:none;user-select:none;-webkit-user-select:none}
 .viewport .canvas{position:absolute;left:0;top:0;transform-origin:0 0}
+/* full-screen tree: CSS-fixed overlay (iPhone Safari has no element
+   Fullscreen API, so this works the same on iOS and Android) */
+html.tree-full,body.tree-full{overflow:hidden;overscroll-behavior:none}
+.viewport.full{position:fixed;left:0;top:0;z-index:40;width:100vw;width:100dvw;height:100vh;height:100dvh;min-height:0;margin:0;border:none;border-radius:0}
+.viewport.full .float-tl{left:calc(env(safe-area-inset-left,0px) + 8px);top:calc(env(safe-area-inset-top,0px) + 8px)}
+.viewport.full .float-bl{left:calc(env(safe-area-inset-left,0px) + 8px);bottom:calc(max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)) + 8px)}
+.viewport.full .float-tr{right:calc(env(safe-area-inset-right,0px) + 8px);top:calc(env(safe-area-inset-top,0px) + 8px)}
+.viewport.full .float-tc{top:calc(env(safe-area-inset-top,0px) + 8px)}
+.viewport.full .float-br{right:calc(env(safe-area-inset-right,0px) + 8px);bottom:calc(max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)) + 8px)}
 .chip-btn{border-radius:999px;border:1px solid var(--border);background:var(--surface);box-shadow:0 1px 4px rgba(0,0,0,.15);padding:6px 12px;font-size:12px;font-weight:700;min-height:36px}
 .float-tl{position:absolute;left:8px;top:8px;z-index:10}
 .float-bl{position:absolute;left:8px;bottom:8px;z-index:10}
@@ -265,6 +274,8 @@ svg text{user-select:none;-webkit-user-select:none}
 
 @media print{
   .no-print{display:none !important}
+  .viewport{display:none !important}
+  html.tree-full,body.tree-full{overflow:visible}
   header.site,main .print-tools,.action-grid,.card,.toast{display:none !important}
   body{background:#fff !important}
   .print-sheet{box-shadow:none !important;margin:0 !important;border:none !important;max-width:none !important}
@@ -310,6 +321,7 @@ svg text{user-select:none;-webkit-user-select:none}
           <button class="zoom-btn" id="btn-zout" aria-label="縮小">−</button>
           <button class="zoom-btn small" id="btn-all" aria-label="全体を表示" aria-pressed="false">全体</button>
           <button class="zoom-btn small" id="btn-center" aria-label="中心人物に戻る">中心</button>
+          <button class="zoom-btn small" id="btn-full" aria-label="画面全面表示にする" aria-pressed="false">全面</button>
         </div>
       </div>
       <div id="detail-zone"></div>
@@ -1690,7 +1702,7 @@ function legendHtml(lineColor){
 /* ================= UI state ================= */
 var ui = {
   tab: "tree", centerId: null, selectedId: null,
-  ancDepth: 99, descRange: "all", showAll: false, showDates: true,
+  ancDepth: 99, descRange: "all", showAll: false, showDates: true, full: false,
   scale: 1, tx: 0, ty: 0,
   ancOpen: false, descOpen: false, searchOpen: false, searchText: "",
   listSearch: "", sortKana: false,
@@ -1736,6 +1748,7 @@ function renderTree(){
     document.getElementById("btn-add-first").addEventListener("click", function(){ openAdd(); });
     document.getElementById("btn-ftz1").addEventListener("click", function(){ document.getElementById("file-ftz").click(); });
     curLayout = null;
+    if(ui.full) setTreeFull(false);
     return;
   }
   empty.innerHTML = "";
@@ -1838,8 +1851,37 @@ function focusView(){
   if(ui.showAll){ fitTree(); return; }
   var vp = document.getElementById("viewport");
   var fit = Math.min(1.3, (vp.clientWidth-8)/(curLayout.width+32), (vp.clientHeight-8)/(curLayout.height+32));
-  if(fit >= 0.4){ ui.scale = fit; ui.tx = 4; ui.ty = 4; applyTransform(); return; }
+  if(fit >= 0.4){
+    ui.scale = fit;
+    ui.tx = Math.max(4, (vp.clientWidth - (curLayout.width+32)*fit)/2);
+    ui.ty = Math.max(4, (vp.clientHeight - (curLayout.height+32)*fit)/2);
+    applyTransform(); return;
+  }
   centerOnCenter(0.85);
+}
+/* Full-screen tree toggle. The viewport becomes a CSS-fixed overlay
+   covering the whole screen (works on iPhone Safari, which lacks the
+   element Fullscreen API, and on Android Chrome alike); every floating
+   control lives inside the viewport, so zoom / 全体 / 中心 / 先祖・子孫 /
+   検索 / drag / pinch keep working. The page behind is scroll-locked,
+   and the view is refitted (or recentered on the center person) on
+   both entering and leaving so the tree never ends up off-screen. */
+var savedScrollY = 0;
+function setTreeFull(on){
+  if(on === ui.full) return;
+  ui.full = on;
+  var vp = document.getElementById("viewport");
+  if(on) savedScrollY = window.scrollY || 0;
+  vp.classList.toggle("full", on);
+  document.documentElement.classList.toggle("tree-full", on);
+  document.body.classList.toggle("tree-full", on);
+  var btn = document.getElementById("btn-full");
+  btn.textContent = on ? "通常" : "全面";
+  btn.setAttribute("aria-pressed", String(on));
+  btn.setAttribute("aria-label", on ? "通常表示に戻る" : "画面全面表示にする");
+  btn.classList.toggle("on", on);
+  if(!on) window.scrollTo(0, savedScrollY);
+  focusView();
 }
 function selectPerson(id, makeCenter){
   ui.showAll = false;
@@ -2869,6 +2911,18 @@ document.getElementById("btn-all").addEventListener("click", function(){
   if(ui.showAll){ fitTree(); } else { ui.showAll = true; renderTree(); fitTree(); }
 });
 document.getElementById("btn-center").addEventListener("click", function(){ ui.showAll = false; renderTree(); centerOnCenter(); });
+document.getElementById("btn-full").addEventListener("click", function(){ setTreeFull(!ui.full); });
+document.addEventListener("keydown", function(e){ if(e.key === "Escape" && ui.full) setTreeFull(false); });
+/* Rotating the device while full-screen changes the viewport size;
+   refit so the tree stays sensibly placed. Skip while the search
+   keyboard is up, since that resize should not move the tree. */
+var fullResizeTimer = null;
+window.addEventListener("resize", function(){
+  if(!ui.full) return;
+  if(ui.searchOpen && document.activeElement && document.activeElement.id === "tree-search-input") return;
+  clearTimeout(fullResizeTimer);
+  fullResizeTimer = setTimeout(function(){ if(ui.full) focusView(); }, 150);
+});
 document.getElementById("btn-zin").addEventListener("click", function(){ ui.scale = Math.min(2.5, +(ui.scale + 0.15).toFixed(2)); applyTransform(); });
 document.getElementById("btn-zout").addEventListener("click", function(){ ui.scale = Math.max(0.15, +(ui.scale - 0.15).toFixed(2)); applyTransform(); });
 ["float-anc","float-desc","float-search","float-all"].forEach(function(id){
