@@ -921,7 +921,7 @@ function computeDescendantLayout(persons, roots, opts){
     return measurePlan(plan, seen, depth).width;
   }
   function place(id, depth, left, yBase){
-    var p = map.get(id); if(!p) return NODE_W;
+    var p = map.get(id); if(!p) return { width:NODE_W, cx:left + NODE_W/2 };
     visited.add(id);
     var partners = (depth < maxDepth || spousesAtLeaf) ? partnersOf(p, visited) : [];
     partners.forEach(function(e){ if(!e.ref) visited.add(e.id); });
@@ -949,7 +949,7 @@ function computeDescendantLayout(persons, roots, opts){
     /* Additional spouses on both sides, in the same generation row.
        Left columns run up to the main zone; right columns start after it.
        Each column is wide enough for that spouse's children, so the
-       children stay under their own parents' junction. */
+       children stay under that spouse. */
     var leftCols = [], cursorL = left;
     mp.leftAdds.forEach(function(a){
       leftCols.push({ a:a, colLeft:cursorL, spouseCx:cursorL + a.colW/2 });
@@ -965,19 +965,25 @@ function computeDescendantLayout(persons, roots, opts){
       nodes.push({ id:col.a.plan.entry.id, x: col.spouseCx - NODE_W/2, y: rowY, ref: col.a.plan.entry.ref || undefined });
       var neighborCx = i + 1 < leftCols.length ? leftCols[i+1].spouseCx : leftNeighborCx;
       spouseLines.push({ cx1:col.spouseCx, cx2:neighborCx, cy: rowY + CIRCLE_CY, divorced: col.a.plan.divorced });
-      col.segMidX = (col.spouseCx + neighborCx)/2;
     });
     rightCols.forEach(function(col){
       nodes.push({ id:col.a.plan.entry.id, x: col.spouseCx - NODE_W/2, y: rowY, ref: col.a.plan.entry.ref || undefined });
       spouseLines.push({ cx1:lineEndCx, cx2:col.spouseCx, cy: rowY + CIRCLE_CY, divorced: col.a.plan.divorced });
-      col.segMidX = (lineEndCx + col.spouseCx)/2;
       lineEndCx = col.spouseCx;
     });
-    /* Bloodline groups: each drops from its own parents' junction on
-       its own sibling line, with a light frame around the group's
-       children row when several groups share the row. Sibling lines
-       whose horizontal spans overlap are put on staggered lanes so
-       they never merge into one line; spans that do not overlap (the
+    /* Bloodline groups: each drops on its own sibling line, with a
+       light frame around the group's children row when several groups
+       share the row. The primary couple's group drops from the couple's
+       junction (the partners sit side by side, so the junction is
+       between them). An additional (e.g. former) spouse sits in a
+       column outside the primary children's zone, far from the person,
+       so that group drops from directly under the additional spouse --
+       dropping from the midpoint of the long spouse line would leave
+       the vertical floating over the primary group and stretch the
+       sibling bar far beyond that group's children. The dashed spouse
+       line still shows whose children they are. Sibling lines whose
+       horizontal spans overlap are put on staggered lanes so they
+       never merge into one line; spans that do not overlap (the
        former-marriage groups on either side of the primary group)
        share the upper lane, above the primary group's line, so no
        line crosses another group's child drops. */
@@ -988,7 +994,7 @@ function computeDescendantLayout(persons, roots, opts){
         var isPrimaryGroup = g.plan.kind === "primary" && !!plan.primary;
         pending.push({
           dropX: isPrimaryGroup ? (pCx + primaryCx)/2 : pCx,
-          startY: isPrimaryGroup ? rowY + CIRCLE_CY + 10 : rowY + CIRCLE_TOP + CIRCLE_R*2 + 2,
+          startY: isPrimaryGroup ? rowY + CIRCLE_CY + 10 : rowY + NODE_H + 2,
           kids:g.plan.kids, kidWs:g.kidWs, kidsW:g.kidsW, groupLeft:gx });
       }
       gx += g.kidsW + GROUP_GAP;
@@ -997,17 +1003,27 @@ function computeDescendantLayout(persons, roots, opts){
       var a = col.a;
       if(!a.plan.kids.length) return;
       pending.push({
-        dropX: col.segMidX, startY: rowY + CIRCLE_CY + 10,
+        dropX: col.spouseCx, startY: rowY + NODE_H + 2,
         kids:a.plan.kids, kidWs:a.kidWs, kidsW:a.kidsW,
         groupLeft: col.colLeft + (a.colW - a.kidsW)/2 });
     });
     var totalGroups = pending.length;
+    /* Place the children first and take each child's head position from
+       where the child was actually placed. A child's block is as wide
+       as the child's whole subtree (spouse, former spouses, descendants),
+       so the block's center is generally NOT above the child's head --
+       for a married child it lands near the couple's junction, and with
+       a wide former-marriage column on one side it can be far away from
+       the child altogether, leaving the drop floating. The sibling bar
+       then spans only the drop point and the children's heads. */
     pending.forEach(function(d){
       d.centers = [];
       var kx = d.groupLeft;
       d.kids.forEach(function(k, ki){
         var kw = d.kidWs[ki] != null ? d.kidWs[ki] : NODE_W;
-        d.centers.push({ kid:k, left:kx, cx:kx + kw/2 });
+        var placed = place(k.id, depth+1, kx, yBase);
+        d.centers.push({ kid:k, left:kx, cx:placed.cx });
+        linked.add(k.id);
         kx += kw + H_GAP;
       });
       d.lo = Math.min.apply(null, [d.dropX].concat(d.centers.map(function(c){ return c.cx; })));
@@ -1034,17 +1050,15 @@ function computeDescendantLayout(persons, roots, opts){
       }
       d.centers.forEach(function(c){
         paths.push("M " + c.cx + " " + barY + " V " + childTop);
-        linked.add(c.kid.id);
-        place(c.kid.id, depth+1, c.left, yBase);
       });
     });
-    return width;
+    return { width:width, cx:pCx };
   }
   var yBase = originY, maxWidth = 0;
   function placeRoot(r){
     if(visited.has(r.id)) return;
     var before = nodes.length;
-    var w = place(r.id, 0, originX, yBase);
+    var w = place(r.id, 0, originX, yBase).width;
     maxWidth = Math.max(maxWidth, w);
     var maxY = yBase;
     nodes.slice(before).forEach(function(n){ maxY = Math.max(maxY, n.y); });
