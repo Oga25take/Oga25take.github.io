@@ -186,7 +186,10 @@ ul.people .chev{color:var(--dim)}
 .print-sheet .ph{display:flex;align-items:baseline;justify-content:space-between;gap:8px;border-bottom:2px solid #233656;padding-bottom:8px}
 .print-sheet .ph h2{font-family:var(--mincho);font-size:22px;font-weight:700;color:#233656;margin:0}
 .print-sheet .ph p{font-size:11px;color:#6B6558;margin:0;white-space:nowrap}
-.print-sheet .pl{display:flex;justify-content:flex-end;margin-top:6px}
+.print-sheet .pl{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-top:6px}
+.print-sheet .scope-note{font-size:11px;font-weight:700;color:#6B6558;margin:0}
+.print-tools .scope-wrap{display:flex;align-items:center;gap:8px}
+.print-tools .scope-wrap>span{font-size:14px;font-weight:500}
 .print-sheet .pbody{margin-top:8px;display:flex;align-items:flex-start;justify-content:center}
 .print-sheet .pnone{margin:40px 0;text-align:center;font-size:14px;color:#6B6558}
 .action-grid{margin:20px 16px 0;display:grid;grid-template-columns:1fr;gap:12px}
@@ -278,7 +281,7 @@ svg text{user-select:none;-webkit-user-select:none}
   html.tree-full,body.tree-full{overflow:visible}
   header.site,main .print-tools,.action-grid,.card,.toast{display:none !important}
   body{background:#fff !important}
-  .print-sheet{box-shadow:none !important;margin:0 !important;border:none !important;max-width:none !important}
+  .print-sheet{box-shadow:none !important;margin:0 !important;border:none !important;max-width:none !important;break-inside:avoid;page-break-inside:avoid}
 }
 </style>
 <style id="page-size-style">@page{size:A4 landscape;margin:10mm}</style>
@@ -342,6 +345,12 @@ svg text{user-select:none;-webkit-user-select:none}
   <section id="page-print" class="hidden" aria-label="印刷と共有">
     <div class="print-tools no-print">
       <label>タイトル<input type="text" id="print-title" value="家系図" maxlength="30" /></label>
+      <div class="scope-wrap"><span>範囲</span>
+        <div class="seg" role="group" aria-label="印刷範囲">
+          <button id="scope-all" aria-pressed="true">全体</button>
+          <button id="scope-current" aria-pressed="false">現在の表示</button>
+        </div>
+      </div>
       <div class="seg" role="group" aria-label="用紙の向き">
         <button id="ori-land" aria-pressed="true">A4 横</button>
         <button id="ori-port" aria-pressed="false">A4 縦</button>
@@ -350,7 +359,7 @@ svg text{user-select:none;-webkit-user-select:none}
     </div>
     <div class="print-sheet land" id="print-sheet">
       <div class="ph"><h2 id="print-h">家系図</h2><p id="print-meta"></p></div>
-      <div class="pl"><p class="legend" id="legend-print"></p></div>
+      <div class="pl"><p class="scope-note" id="print-scope-note"></p><p class="legend" id="legend-print"></p></div>
       <div class="pbody" id="print-body"></div>
     </div>
     <div class="action-grid no-print">
@@ -1706,7 +1715,7 @@ var ui = {
   scale: 1, tx: 0, ty: 0,
   ancOpen: false, descOpen: false, searchOpen: false, searchText: "",
   listSearch: "", sortKana: false,
-  orientation: "landscape", printTitle: "家系図",
+  orientation: "landscape", printTitle: "家系図", printScope: "all",
   askDelete: false, lastPinchAt: 0
 };
 var ANC_OPTIONS = [{v:99,l:"すべて"},{v:4,l:"高祖父母まで"},{v:3,l:"曾祖父母まで"},{v:2,l:"祖父母まで"}];
@@ -2015,25 +2024,73 @@ function renderList(){
   });
 }
 
-/* ================= print tab ================= */
+/* ================= print tab =================
+   Print scope: "all" prints everyone (computeUnifiedLayout, as before);
+   "current" prints exactly what the tree tab is showing (mainLayout:
+   the center person with the chosen ancestor/descendant ranges, or the
+   whole tree while 全体表示中), drawn with the same layout, bloodline
+   frames, spouse order and divorce dashes. Preview, print/PDF and PNG
+   all render from this one layout, so what is previewed is printed. */
+function printLayoutInfo(){
+  if(ui.printScope !== "current"){
+    return { layout: state.persons.length ? computeUnifiedLayout(state.persons) : null,
+      count: state.persons.length, centerId: null,
+      note: "全体（全" + state.persons.length + "人）",
+      meta: "全" + state.persons.length + "人" };
+  }
+  var layout = mainLayout();
+  var count = layout ? new Set(layout.nodes.map(function(n){ return n.id; })).size : 0;
+  var note;
+  if(ui.showAll){
+    note = "現在の表示：全体表示中（" + count + "人）";
+  } else {
+    var c = centerPerson();
+    var anc = ANC_OPTIONS.filter(function(o){ return o.v === ui.ancDepth; })[0];
+    var desc = DESC_OPTIONS.filter(function(o){ return o.v === ui.descRange; })[0];
+    note = c ? "現在の表示：中心「" + c.name + "」・先祖 " + (anc ? anc.l : "すべて") +
+      "・子孫 " + (desc ? desc.l : "すべて") + "（" + count + "人）"
+      : "現在の表示（0人）";
+  }
+  return { layout: layout, count: count,
+    centerId: (!ui.showAll && centerPerson()) ? centerPerson().id : null,
+    note: note, meta: "現在の表示 " + count + "人" };
+}
 function renderPrint(){
+  var info = printLayoutInfo();
+  var layout = info.layout;
+  var printable = !!(layout && layout.nodes.length);
   document.getElementById("print-h").textContent = ui.printTitle || "家系図";
-  document.getElementById("print-meta").textContent = new Date().toLocaleDateString("ja-JP") + " 作成 ・ 全" + state.persons.length + "人";
+  document.getElementById("print-meta").textContent = new Date().toLocaleDateString("ja-JP") + " 作成 ・ " + info.meta;
+  document.getElementById("print-scope-note").textContent = info.note;
   document.getElementById("legend-print").innerHTML = legendHtml("#7A766C");
   var sheet = document.getElementById("print-sheet");
   sheet.className = "print-sheet " + (ui.orientation === "landscape" ? "land" : "port");
+  document.getElementById("scope-all").setAttribute("aria-pressed", String(ui.printScope === "all"));
+  document.getElementById("scope-current").setAttribute("aria-pressed", String(ui.printScope === "current"));
   document.getElementById("ori-land").setAttribute("aria-pressed", String(ui.orientation === "landscape"));
   document.getElementById("ori-port").setAttribute("aria-pressed", String(ui.orientation === "portrait"));
   document.getElementById("page-size-style").textContent = "@page{size:A4 " + ui.orientation + ";margin:10mm}";
   document.getElementById("chk-dates2").checked = ui.showDates;
+  /* Nothing to print (no persons registered): say so in the preview and
+     disable print/PNG so no blank page or empty image comes out. */
+  document.getElementById("btn-png").disabled = !printable;
+  document.getElementById("btn-print").disabled = !printable;
   var body = document.getElementById("print-body");
-  if(!state.persons.length){
-    body.innerHTML = '<p class="pnone">人物を登録すると、ここに印刷用レイアウトが表示されます</p>';
-    return;
+  if(!printable){
+    body.innerHTML = '<p class="pnone">' + (ui.printScope === "current"
+      ? "人物が未登録のため、現在の表示はありません。ツリータブで人物を登録すると、ここに表示されます"
+      : "人物を登録すると、ここに印刷用レイアウトが表示されます") + '</p>';
+  } else {
+    /* Scale to fit one A4 page in the chosen orientation: width is the
+       full printable width, narrowed when the layout is tall so its
+       height also fits below the title and legend. The same fraction
+       is used in the preview, so the preview matches the printout. */
+    var svgW = layout.width + 32, svgH = layout.height + 32;
+    var pageRatio = ui.orientation === "landscape" ? 277 / 162 : 190 / 249;
+    var widthPct = Math.min(100, (svgW / svgH) / pageRatio * 100);
+    body.innerHTML = '<div style="width:' + widthPct.toFixed(2) + '%;max-width:' + (svgW * 2) + 'px">' +
+      treeSvg(layout, state.persons, PAL_PRINT, { svgId: "print-svg", centerId: info.centerId, showDates: ui.showDates, fluid: true }) + '</div>';
   }
-  var layout = computeUnifiedLayout(state.persons);
-  body.innerHTML = '<div style="width:100%;max-width:' + ((layout.width + 32) * 2) + 'px">' +
-    treeSvg(layout, state.persons, PAL_PRINT, { svgId: "print-svg", showDates: ui.showDates, fluid: true }) + '</div>';
   var standalone = (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
   document.getElementById("pwa-state").innerHTML = standalone
     ? '<p class="ok" style="margin-top:6px">ホーム画面からアプリとして起動中です</p>'
@@ -2788,9 +2845,11 @@ function shareFile(blob, filename){
 }
 function isTouchDevice(){ return navigator.maxTouchPoints > 0 || "ontouchstart" in window; }
 var pngBlob = null;
+function pngFilename(){ return ui.printScope === "current" ? "家系図-現在の表示.png" : "家系図.png"; }
 function exportPng(){
+  /* The preview SVG already follows the selected print scope. */
   var svg = document.getElementById("print-svg");
-  if(!svg || !state.persons.length){ notice("まず人物を登録してください"); return; }
+  if(!svg || !state.persons.length){ notice("印刷できる表示がありません。まず人物を登録してください"); return; }
   var clone = svg.cloneNode(true);
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   var vb = svg.viewBox.baseVal;
@@ -2812,14 +2871,14 @@ function exportPng(){
       if(!b){ notice("画像の作成に失敗しました。もう一度お試しください"); return; }
       pngBlob = b;
       if(isTouchDevice()){
-        shareFile(b, "家系図.png").then(function(r){
+        shareFile(b, pngFilename()).then(function(r){
           if(r === "shared"){ notice("保存しました"); return; }
           if(r === "cancelled") return;
           showPngPreview(b);
         });
         return;
       }
-      downloadBlob(b, "家系図.png");
+      downloadBlob(b, pngFilename());
       notice("画像を保存しました。コンビニ印刷に使えます");
     }, "image/png");
   };
@@ -2830,14 +2889,14 @@ function showPngPreview(blob){
   document.getElementById("modal-zone").innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-label="家系図の画像プレビュー"><div class="sheet">' +
     '<div class="shead"><h2 style="font-size:18px">家系図の画像</h2><button type="button" class="btn-x" id="png-close" aria-label="閉じる">✕</button></div>' +
     '<p style="margin-top:4px;font-size:14px;color:var(--dim)">画像を長押しすると写真に保存できます。</p>' +
-    '<img class="preview" src="' + url + '" alt="家系図（全体）"/>' +
+    '<img class="preview" src="' + url + '" alt="家系図（' + (ui.printScope === "current" ? "現在の表示" : "全体") + '）"/>' +
     '<button type="button" class="btn-full" id="png-share">共有して保存</button></div></div>';
   document.getElementById("png-close").addEventListener("click", function(){ document.getElementById("modal-zone").innerHTML = ""; URL.revokeObjectURL(url); });
   document.getElementById("png-share").addEventListener("click", function(){
     if(!pngBlob) return;
-    shareFile(pngBlob, "家系図.png").then(function(r){
+    shareFile(pngBlob, pngFilename()).then(function(r){
       if(r === "shared"){ document.getElementById("modal-zone").innerHTML = ""; notice("保存しました"); }
-      else if(r === "unsupported"){ downloadBlob(pngBlob, "家系図.png"); notice("画像を保存しました"); }
+      else if(r === "unsupported"){ downloadBlob(pngBlob, pngFilename()); notice("画像を保存しました"); }
     });
   });
 }
@@ -2900,8 +2959,14 @@ document.getElementById("btn-sort").addEventListener("click", function(){ ui.sor
 document.getElementById("print-title").addEventListener("input", function(e){ ui.printTitle = e.target.value; renderPrint(); });
 document.getElementById("ori-land").addEventListener("click", function(){ ui.orientation = "landscape"; renderPrint(); });
 document.getElementById("ori-port").addEventListener("click", function(){ ui.orientation = "portrait"; renderPrint(); });
+document.getElementById("scope-all").addEventListener("click", function(){ ui.printScope = "all"; renderPrint(); });
+document.getElementById("scope-current").addEventListener("click", function(){ ui.printScope = "current"; renderPrint(); });
 document.getElementById("btn-png").addEventListener("click", exportPng);
-document.getElementById("btn-print").addEventListener("click", function(){ window.print(); });
+document.getElementById("btn-print").addEventListener("click", function(){
+  var info = printLayoutInfo();
+  if(!info.layout || !info.layout.nodes.length){ notice("印刷できる表示がありません。まず人物を登録してください"); return; }
+  window.print();
+});
 document.getElementById("btn-share-text").addEventListener("click", shareText);
 document.getElementById("btn-export-json").addEventListener("click", exportJson);
 document.getElementById("btn-import-json").addEventListener("click", function(){ document.getElementById("file-json").click(); });
