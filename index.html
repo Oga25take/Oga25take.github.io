@@ -209,6 +209,22 @@ ul.people .chev{color:var(--dim)}
 .card .row-btns{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px}
 .card .note{font-size:12px;color:var(--dim)}
 .card .ok{font-size:14px;font-weight:700;color:var(--text)}
+/* saved-file data check (read-only, on-device) */
+.check-fname{margin-top:8px;font-size:13px;color:var(--dim);word-break:break-all}
+.check-sub{margin-top:18px;border-top:1px solid var(--border);padding-top:14px}
+.check-sub h4{font-family:var(--mincho);font-size:15px;margin:0}
+.check-verdict{font-size:17px;font-weight:700;margin:14px 0 0;color:var(--text)}
+.check-verdict.ok{color:#2E7D4F}
+.check-verdict.warn{color:var(--accent2)}
+@media (prefers-color-scheme: dark){.check-verdict.ok{color:#7FC79B}}
+.check-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0 0}
+.check-stat{text-align:center;background:var(--surface2);border-radius:10px;padding:10px 4px}
+.check-stat b{display:block;font-size:22px;line-height:1.3}
+.check-stat span{font-size:12px;color:var(--dim)}
+.check-meta{font-size:13px;color:var(--dim);margin:10px 0 0}
+.check-h{font-size:14px;font-weight:700;margin:16px 0 0}
+.card ul.check-list{list-style:disc;margin:6px 0 0;padding-left:20px}
+.card ul.check-list li{font-size:14px;line-height:1.7;margin:4px 0;word-break:break-word}
 
 /* modal */
 .modal{position:fixed;inset:0;z-index:50;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.5)}
@@ -395,6 +411,21 @@ svg text{user-select:none;-webkit-user-select:none}
       <p>書き出したJSONを送ると、相手も取り込んで同じ家系図を開けます。取り込みのときは、すでに登録されている人と照合して、追加された人と修正されたところだけを取り込みます（同じ人は重複しません）。取り込む前に、現在の人数・追加・修正の人数と名前を確認できます。</p>
       <div class="row-btns"><button class="btn-outline" style="margin-top:0" id="btn-import-json">データを取り込む（JSON）</button></div>
     </div>
+    <div class="card no-print">
+      <h3>保存ファイルのデータ確認</h3>
+      <p>書き出したJSONファイル（ZIPの中のJSONでも可）を選ぶと、人物数・夫婦数、親や配偶者のつながりの欠け、重複登録、日付の矛盾などを確認できます。家族に渡す前や、取り込む前の確認にどうぞ。</p>
+      <p class="note">選んだファイルは外部に送信されず、この端末の中だけで確認します。確認しても、現在の家系図のデータは変更・上書きされません。</p>
+      <div class="row-btns"><button class="btn-outline" style="margin-top:0" id="btn-check-a">確認するファイルを選ぶ（JSON/ZIP）</button></div>
+      <div class="check-fname" id="check-name-a"></div>
+      <div id="check-result-a" aria-live="polite"></div>
+      <div class="check-sub">
+        <h4>2つのファイルを比べる（任意）</h4>
+        <p>家族から受け取った新しいファイルなど、2つ目のファイルを選ぶと、1つ目のファイルとの違い（追加・変更・削除される人）を表示します。取り込む前の確認にどうぞ。</p>
+        <div class="row-btns"><button class="btn-outline" style="margin-top:0" id="btn-check-b">比べるファイルを選ぶ（JSON/ZIP）</button></div>
+        <div class="check-fname" id="check-name-b"></div>
+        <div id="check-result-b" aria-live="polite"></div>
+      </div>
+    </div>
   </section>
 </main>
 
@@ -402,6 +433,8 @@ svg text{user-select:none;-webkit-user-select:none}
 <div class="toast hidden" id="toast" role="status"></div>
 <input type="file" id="file-json" accept="application/json,.json" class="hidden" aria-label="取り込むJSONファイル" />
 <input type="file" id="file-ftz" accept=".ftz,.zip,application/zip,application/octet-stream" class="hidden" aria-label="取り込むすいすい家系図ファイル" />
+<input type="file" id="file-check-a" accept=".json,.zip,application/json,application/zip" class="hidden" aria-label="確認する保存ファイル" />
+<input type="file" id="file-check-b" accept=".json,.zip,application/json,application/zip" class="hidden" aria-label="比べる保存ファイル" />
 
 <script src="https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js"></script>
 <script>
@@ -640,8 +673,8 @@ function genUid(){
 /* 姓 (familyName) and 名 (givenName) are stored separately; "name" is the
    derived display name ("姓 名", or whichever part exists) used by the
    tree, list, search and print views. Legacy records that only carry
-   "name" are split here: "小笠原 健" -> 姓 小笠原 / 名 健, while a name
-   with no space (ふみ, ウメ, （名前未登録）) goes into 名 with 姓 empty.
+   "name" are split here: "山田 太郎" -> 姓 山田 / 名 太郎, while a name
+   with no space (花子, 梅子, （名前未登録）) goes into 名 with 姓 empty.
    ふりがな works the same way: familyNameKana / givenNameKana are stored
    separately and "nameKana" is the derived "姓ふりがな 名ふりがな" (or
    whichever part exists); a legacy single "nameKana" is split on spaces,
@@ -816,8 +849,8 @@ function computeDescendantLayout(persons, roots, opts){
      with their children dropping from that junction. When either partner
      has a former spouse, the primary couple is oriented husband-left /
      wife-right, so the row reads the same from either partner, e.g.
-     ウメ ✕ 吉男 — ふみ ✕ 紺谷 with the children groups 義子 / 美代子たち /
-     紺谷たち in that order. */
+     鈴木 花子 ✕ 山田 太郎 — 山田 良子 ✕ 高橋 一郎 with the children
+     groups 長女 / 次女たち / 高橋の子たち in that order. */
   function planFor(p, partners, seen, depth){
     var kids = depth < maxDepth ? childrenOf(persons, p.id, null).filter(function(k){ return !seen.has(k.id); }).sort(bySibling) : [];
     var primaryId = partners.length ? primaryIdOf(p, partners.map(function(e){ return e.id; })) : null;
@@ -1217,7 +1250,8 @@ function computeUnifiedLayout(persons){
   /* Order one spouse-connected block within a generation row. The primary
      couple stays adjacent; a divorced additional spouse goes on the
      opposite side of the primary spouse (outside the couple), so e.g.
-     ウメ ✕ 吉男 — ふみ ✕ 紺谷, and each former couple's children then fall
+     鈴木 花子 ✕ 山田 太郎 — 山田 良子 ✕ 高橋 一郎, and each former
+     couple's children then fall
      on that side of the primary couple's children. A non-divorced
      additional spouse stays to the right, as before. When a block holds
      more than one couple the primary couple is oriented husband-left /
@@ -2951,6 +2985,231 @@ function shareText(){
   } else notice("共有に失敗しました");
 }
 
+/* ================= saved-file data check =================
+   Read-only check of an exported JSON file (or the JSON inside a ZIP),
+   ported from the standalone backup-check tool. Everything runs on this
+   device: the chosen file is never sent anywhere, and checking never
+   changes or overwrites the current family-tree data (state is not
+   touched here at all). A second file can be compared with the first
+   to preview additions / changes / removals before importing. */
+var checkDataA = null, checkDataB = null;
+function chkPersonName(p){
+  if(!p || typeof p !== "object") return "（名前なし）";
+  var n = [p.familyName, p.givenName].filter(function(x){ return typeof x === "string" && x.trim(); }).join(" ");
+  return n || (typeof p.name === "string" && p.name.trim()) || "（名前なし）";
+}
+function chkParseDate(s){
+  if(typeof s !== "string" || !s.trim()) return null;
+  var m = s.trim().match(/^(\d{4})(?:[-/](\d{1,2}))?(?:[-/](\d{1,2}))?/);
+  if(!m) return "invalid";
+  return { y: +m[1], mo: m[2] ? +m[2] : null, d: m[3] ? +m[3] : null };
+}
+/* ZIP: read the first .json entry, entirely on-device. */
+function chkUnzipJson(buf){
+  var v = new DataView(buf), u8 = new Uint8Array(buf);
+  var eocd = -1;
+  for(var i = buf.byteLength - 22; i >= 0 && i >= buf.byteLength - 22 - 65536; i--){
+    if(v.getUint32(i, true) === 0x06054b50){ eocd = i; break; }
+  }
+  if(eocd < 0) return Promise.reject(new Error("ZIPとして読み取れませんでした"));
+  var count = v.getUint16(eocd + 10, true), off = v.getUint32(eocd + 16, true);
+  for(var n = 0; n < count; n++){
+    if(v.getUint32(off, true) !== 0x02014b50) break;
+    var method = v.getUint16(off + 10, true);
+    var compSize = v.getUint32(off + 20, true);
+    var nameLen = v.getUint16(off + 28, true), extraLen = v.getUint16(off + 30, true), commentLen = v.getUint16(off + 32, true);
+    var localOff = v.getUint32(off + 42, true);
+    var name = new TextDecoder().decode(u8.subarray(off + 46, off + 46 + nameLen));
+    if(/\.json$/i.test(name)){
+      var lNameLen = v.getUint16(localOff + 26, true), lExtraLen = v.getUint16(localOff + 28, true);
+      var start = localOff + 30 + lNameLen + lExtraLen;
+      var comp = u8.subarray(start, start + compSize);
+      if(method === 0) return Promise.resolve(new TextDecoder().decode(comp));
+      if(method === 8 && typeof DecompressionStream !== "undefined"){
+        var stream = new Blob([comp]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+        return new Response(stream).text();
+      }
+      return Promise.reject(new Error("このZIPの圧縮形式には対応していません。ZIPを展開して中のJSONを選んでください"));
+    }
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  return Promise.reject(new Error("ZIPの中にJSONファイルが見つかりませんでした"));
+}
+function chkReadFile(file){
+  return file.arrayBuffer().then(function(buf){
+    var head = new Uint8Array(buf.slice(0, 2));
+    var textP = (head[0] === 0x50 && head[1] === 0x4b)
+      ? chkUnzipJson(buf)
+      : Promise.resolve(new TextDecoder().decode(buf));
+    return textP.then(function(text){
+      var data;
+      try{ data = JSON.parse(text); }
+      catch(e){ throw new Error("JSONとして読み取れませんでした"); }
+      if(!data || !Array.isArray(data.persons)) throw new Error("家系図データの形式ではありません（persons が見つかりません）");
+      return data;
+    });
+  });
+}
+function chkCheckData(data){
+  var persons = data.persons, issues = [], notes = [];
+  var byId = new Map(), dupIds = [];
+  persons.forEach(function(p){
+    if(!p || typeof p !== "object" || typeof p.id !== "number"){
+      issues.push("番号（id）のない人物がいます：" + chkPersonName(p));
+      return;
+    }
+    if(byId.has(p.id)) dupIds.push(chkPersonName(p));
+    byId.set(p.id, p);
+  });
+  dupIds.forEach(function(n){ issues.push("同じ番号が重複しています：" + n); });
+
+  var couples = new Set(), childCount = new Map();
+  persons.forEach(function(p){
+    if(!p || typeof p !== "object" || typeof p.id !== "number") return;
+    var name = chkPersonName(p);
+    if(name === "（名前なし）") issues.push("名前のない人物がいます（番号 " + p.id + "）");
+    [["父", p.fatherId], ["母", p.motherId]].forEach(function(pair){
+      var label = pair[0], id = pair[1];
+      if(id == null) return;
+      if(id === p.id) issues.push(name + " の" + label + "が本人になっています");
+      else if(!byId.has(id)) issues.push(name + " の" + label + "（番号 " + id + "）がファイル内にいません");
+      else childCount.set(id, (childCount.get(id) || 0) + 1);
+    });
+    (Array.isArray(p.spouseIds) ? p.spouseIds : []).forEach(function(id){
+      if(id === p.id){ issues.push(name + " の配偶者が本人になっています"); return; }
+      if(!byId.has(id)){ issues.push(name + " の配偶者（番号 " + id + "）がファイル内にいません"); return; }
+      couples.add([Math.min(p.id, id), Math.max(p.id, id)].join("-"));
+      var sp = byId.get(id);
+      if(!(Array.isArray(sp.spouseIds) && sp.spouseIds.indexOf(p.id) >= 0))
+        issues.push(name + " と " + chkPersonName(sp) + " の配偶者登録が片側だけです");
+    });
+    (Array.isArray(p.divorcedSpouseIds) ? p.divorcedSpouseIds : []).forEach(function(id){
+      if(!byId.has(id)){
+        issues.push(name + " の離婚登録の相手（番号 " + id + "）がファイル内にいません");
+      } else if(!(Array.isArray(p.spouseIds) && p.spouseIds.indexOf(id) >= 0)){
+        issues.push(name + " の離婚登録が配偶者登録と合っていません");
+      } else {
+        var sp2 = byId.get(id);
+        if(!(Array.isArray(sp2.divorcedSpouseIds) && sp2.divorcedSpouseIds.indexOf(p.id) >= 0))
+          issues.push(name + " と " + chkPersonName(sp2) + " の離婚登録が片側だけです");
+      }
+    });
+    var b = chkParseDate(p.birthDate), d = chkParseDate(p.deathDate);
+    if(b === "invalid") issues.push(name + " の生年月日の形式が読めません：" + p.birthDate);
+    if(d === "invalid") issues.push(name + " の没年月日の形式が読めません：" + p.deathDate);
+    if(b && d && b !== "invalid" && d !== "invalid" &&
+       (d.y < b.y || (d.y === b.y && b.mo && d.mo && (d.mo < b.mo || (d.mo === b.mo && b.d && d.d && d.d < b.d)))))
+      issues.push(name + " は没年月日が生年月日より前になっています");
+    [["父", p.fatherId], ["母", p.motherId]].forEach(function(pair){
+      var par = pair[1] != null ? byId.get(pair[1]) : null;
+      if(!par || !b || b === "invalid") return;
+      var pb = chkParseDate(par.birthDate);
+      if(pb && pb !== "invalid"){
+        var gap = b.y - pb.y;
+        if(gap < 12 || gap > 85) notes.push(name + " と" + pair[0] + "（" + chkPersonName(par) + "）の年齢差が " + gap + " 歳です。生年の入力違いかもしれません");
+      }
+    });
+  });
+
+  var seen = new Map();
+  persons.forEach(function(p){
+    if(!p || typeof p !== "object") return;
+    var key = chkPersonName(p) + "|" + (p.birthDate || "");
+    if(p.birthDate && seen.has(key)) notes.push("同じ名前・同じ生年月日の人物が2人います：" + chkPersonName(p) + "（重複登録の可能性）");
+    seen.set(key, p);
+  });
+  var isolated = persons.filter(function(p){
+    return p && typeof p === "object" && p.fatherId == null && p.motherId == null &&
+      !(Array.isArray(p.spouseIds) && p.spouseIds.length) && !childCount.has(p.id);
+  });
+  if(isolated.length) notes.push("誰ともつながっていない人物が " + isolated.length + " 人います：" +
+    isolated.slice(0, 5).map(chkPersonName).join("、") + (isolated.length > 5 ? " ほか" : ""));
+
+  return { count: persons.length, couples: couples.size, issues: issues, notes: notes };
+}
+function chkListHtml(items, cap, unit){
+  var shown = items.slice(0, cap);
+  return '<ul class="check-list">' + shown.map(function(s){ return "<li>" + esc(s) + "</li>"; }).join("") +
+    (items.length > cap ? "<li>ほか " + (items.length - cap) + " " + (unit || "件") + "</li>" : "") + "</ul>";
+}
+function chkStatsHtml(cells){
+  return '<div class="check-stats">' + cells.map(function(c){
+    return '<div class="check-stat"><b>' + c[0] + "</b><span>" + c[1] + "</span></div>";
+  }).join("") + "</div>";
+}
+function chkRenderCheck(el, data){
+  var r = chkCheckData(data);
+  var when = data.exportedAt || data.savedAt || "";
+  var whenDate = when ? new Date(when) : null;
+  var whenText = (whenDate && !isNaN(whenDate.getTime())) ? whenDate.toLocaleString("ja-JP") : "記録なし";
+  var html = "";
+  if(r.issues.length === 0){
+    html += '<p class="check-verdict ok">問題は見つかりませんでした</p>';
+    html += '<p class="check-meta">このまま家族に渡したり、取り込み直したりして大丈夫な形です。</p>';
+  } else {
+    html += '<p class="check-verdict warn">要確認が ' + r.issues.length + " 件あります</p>";
+    html += chkListHtml(r.issues, 50);
+  }
+  html += chkStatsHtml([[r.count, "人物"], [r.couples, "夫婦"], [r.issues.length, "要確認"]]);
+  html += '<p class="check-meta">書き出し日時：' + esc(whenText) + (data.version ? "／データ形式 v" + esc(data.version) : "") + "</p>";
+  if(r.notes.length)
+    html += '<p class="check-h">気になる点（間違いとは限りません）</p>' + chkListHtml(r.notes, 50);
+  el.innerHTML = html;
+}
+function chkDiffData(a, b){
+  var mapA = new Map(), mapB = new Map();
+  a.persons.forEach(function(p){ if(p && typeof p.id === "number") mapA.set(p.id, p); });
+  b.persons.forEach(function(p){ if(p && typeof p.id === "number") mapB.set(p.id, p); });
+  var added = [], removed = [], changed = [];
+  var fields = ["familyName","givenName","name","familyNameKana","givenNameKana","nameKana","gender","birthDate","deathDate","birthPlace","notes","fatherId","motherId","spouseIds","divorcedSpouseIds","siblingOrder"];
+  mapB.forEach(function(p, id){
+    if(!mapA.has(id)){ added.push(chkPersonName(p)); return; }
+    var q = mapA.get(id);
+    var diff = fields.some(function(f){
+      return JSON.stringify(p[f] == null ? null : p[f]) !== JSON.stringify(q[f] == null ? null : q[f]);
+    });
+    if(diff) changed.push(chkPersonName(p));
+  });
+  mapA.forEach(function(p, id){ if(!mapB.has(id)) removed.push(chkPersonName(p)); });
+  return { added: added, removed: removed, changed: changed };
+}
+function chkRenderDiff(){
+  var el = document.getElementById("check-result-b");
+  if(!el) return;
+  if(!checkDataB){ el.innerHTML = ""; return; }
+  if(!checkDataA){
+    el.innerHTML = '<p class="check-meta">先に上の「確認するファイル」を選ぶと、違いを表示します。</p>';
+    return;
+  }
+  var d = chkDiffData(checkDataA, checkDataB);
+  function list(title, arr){
+    return '<p class="check-h">' + title + "：" + arr.length + " 人</p>" +
+      (arr.length ? chkListHtml(arr, 30, "人") : "");
+  }
+  var total = d.added.length + d.removed.length + d.changed.length;
+  el.innerHTML =
+    (total === 0
+      ? '<p class="check-verdict ok">2つのファイルは同じ内容です</p>'
+      : '<p class="check-verdict warn">違いが ' + total + " 人分あります</p>") +
+    chkStatsHtml([[d.added.length, "追加"], [d.changed.length, "変更"], [d.removed.length, "削除"]]) +
+    list("追加される人", d.added) + list("内容が変わる人", d.changed) + list("いなくなる人", d.removed) +
+    '<p class="check-meta">同じ番号（id）の人どうしで比べています。「いなくなる人」がいる場合は、取り込む前に理由を確認してください。</p>';
+}
+function chkHandleFile(file, isB){
+  var nameEl = document.getElementById(isB ? "check-name-b" : "check-name-a");
+  var el = document.getElementById(isB ? "check-result-b" : "check-result-a");
+  nameEl.textContent = file.name;
+  chkReadFile(file).then(function(data){
+    if(isB){ checkDataB = data; chkRenderDiff(); }
+    else { checkDataA = data; chkRenderCheck(el, data); chkRenderDiff(); }
+  }).catch(function(e){
+    if(isB) checkDataB = null; else checkDataA = null;
+    el.innerHTML = '<p class="check-verdict warn">読み取れませんでした</p><p class="check-meta">' +
+      esc(e && e.message ? e.message : "ファイルの読み込みに失敗しました") + "</p>";
+    if(!isB) chkRenderDiff();
+  });
+}
+
 /* ================= tabs & events ================= */
 function setTab(t){
   ui.tab = t;
@@ -2985,6 +3244,8 @@ document.getElementById("btn-share-text").addEventListener("click", shareText);
 document.getElementById("btn-export-json").addEventListener("click", exportJson);
 document.getElementById("btn-import-json").addEventListener("click", function(){ document.getElementById("file-json").click(); });
 document.getElementById("btn-ftz2").addEventListener("click", function(){ document.getElementById("file-ftz").click(); });
+document.getElementById("btn-check-a").addEventListener("click", function(){ document.getElementById("file-check-a").click(); });
+document.getElementById("btn-check-b").addEventListener("click", function(){ document.getElementById("file-check-b").click(); });
 document.getElementById("btn-exit-all").addEventListener("click", function(){ ui.showAll = false; renderTree(); focusView(); });
 document.getElementById("btn-all").addEventListener("click", function(){
   if(ui.showAll){ fitTree(); } else { ui.showAll = true; renderTree(); fitTree(); }
@@ -3088,6 +3349,16 @@ document.getElementById("file-json").addEventListener("change", function(e){
     if(!valid.length){ notice("取り込める人物データがありませんでした"); return; }
     showMergePreview(buildMergePlan(valid), file.name);
   }).catch(function(){ notice("ファイルの読み込みに失敗しました"); });
+});
+document.getElementById("file-check-a").addEventListener("change", function(e){
+  var file = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if(file) chkHandleFile(file, false);
+});
+document.getElementById("file-check-b").addEventListener("change", function(e){
+  var file = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if(file) chkHandleFile(file, true);
 });
 document.getElementById("file-ftz").addEventListener("change", function(e){
   var file = e.target.files && e.target.files[0];
