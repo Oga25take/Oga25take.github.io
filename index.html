@@ -69,12 +69,9 @@ section.page{padding:0}
 /* legend */
 .legend{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;font-size:12px;color:var(--dim);margin:0}
 .legend .item{display:inline-flex;align-items:center;gap:6px}
-.dates-toggle{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:14px;color:var(--text)}
-.dates-toggle input{width:20px;height:20px}
 
 /* tree viewport */
-.treebar{padding:12px 16px 0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
-.viewport{position:relative;margin:12px 12px 0;height:64vh;min-height:340px;overflow:hidden;border-radius:16px;border:1px solid var(--border);background:var(--surface);touch-action:none;user-select:none;-webkit-user-select:none}
+.viewport{position:relative;margin:12px 12px 0;height:calc(64vh + 56px);min-height:340px;overflow:hidden;border-radius:16px;border:1px solid var(--border);background:var(--surface);touch-action:none;user-select:none;-webkit-user-select:none}
 .viewport .canvas{position:absolute;left:0;top:0;transform-origin:0 0}
 /* full-screen tree: CSS-fixed overlay (iPhone Safari has no element
    Fullscreen API, so this works the same on iOS and Android) */
@@ -325,10 +322,6 @@ svg text{user-select:none;-webkit-user-select:none}
   <section id="page-tree" aria-label="家系図ツリー">
     <div id="tree-empty"></div>
     <div id="tree-main" class="hidden">
-      <div class="treebar">
-        <p class="legend" id="legend-main" aria-label="線と丸印の凡例"></p>
-        <label class="dates-toggle"><input type="checkbox" id="chk-dates" checked /> 年代を表示</label>
-      </div>
       <div class="viewport" id="viewport" aria-label="ドラッグで移動できる家系図エリア">
         <div class="canvas" id="canvas"></div>
         <div class="float-tl no-print" id="float-anc"></div>
@@ -371,7 +364,6 @@ svg text{user-select:none;-webkit-user-select:none}
         <button id="ori-land" aria-pressed="true">A4 横</button>
         <button id="ori-port" aria-pressed="false">A4 縦</button>
       </div>
-      <label class="dates-toggle" style="margin-left:0"><input type="checkbox" id="chk-dates2" checked /> 年代を表示</label>
     </div>
     <div class="print-sheet land" id="print-sheet">
       <div class="ph"><h2 id="print-h">家系図</h2><p id="print-meta"></p></div>
@@ -1732,7 +1724,7 @@ function treeSvg(layout, persons, palette, opts){
          '<path d="M ' + (cx-22) + ' ' + (CIRCLE_CY+CIRCLE_R+4) + ' C ' + (cx-22) + ' ' + (CIRCLE_CY+4) + ', ' + (cx+22) + ' ' + (CIRCLE_CY+4) + ', ' + (cx+22) + ' ' + (CIRCLE_CY+CIRCLE_R+4) + ' Z" fill="#FFFFFF" opacity="0.95"/></g>';
     if(n.ref) g += '<text x="' + (NODE_W-1) + '" y="12" text-anchor="end" font-size="8.5" fill="' + palette.dim + '">再掲</text>';
     g += '<text x="' + cx + '" y="' + (CIRCLE_TOP + CIRCLE_R*2 + 17) + '" text-anchor="middle" font-size="11.5" font-weight="700" fill="' + palette.text + '">' + esc(name) + '</text>';
-    if(opts.showDates && years) g += '<text x="' + cx + '" y="' + (CIRCLE_TOP + CIRCLE_R*2 + 30) + '" text-anchor="middle" font-size="8.5" fill="' + palette.dim + '">' + esc(years) + '</text>';
+    if(years) g += '<text x="' + cx + '" y="' + (CIRCLE_TOP + CIRCLE_R*2 + 30) + '" text-anchor="middle" font-size="8.5" fill="' + palette.dim + '">' + esc(years) + '</text>';
     g += '</g>';
     out.push(g);
   });
@@ -1759,7 +1751,7 @@ function legendHtml(lineColor){
 /* ================= UI state ================= */
 var ui = {
   tab: "tree", centerId: null, selectedId: null,
-  ancDepth: 99, descRange: "all", showAll: false, showDates: true, full: false,
+  ancDepth: 99, descRange: "all", showAll: false, full: false,
   scale: 1, tx: 0, ty: 0,
   ancOpen: false, descOpen: false, searchOpen: false, searchText: "",
   listSearch: "", sortKana: false,
@@ -1810,12 +1802,10 @@ function renderTree(){
   }
   empty.innerHTML = "";
   main.classList.remove("hidden");
-  document.getElementById("legend-main").innerHTML = legendHtml("#9A948A");
-  document.getElementById("chk-dates").checked = ui.showDates;
   curLayout = mainLayout();
   var canvas = document.getElementById("canvas");
   if(curLayout){
-    canvas.innerHTML = treeSvg(curLayout, state.persons, PAL_MAIN, { selectedId: ui.selectedId, centerId: ui.showAll ? null : (centerPerson() ? centerPerson().id : null), showDates: ui.showDates, interactive: true });
+    canvas.innerHTML = treeSvg(curLayout, state.persons, PAL_MAIN, { selectedId: ui.selectedId, centerId: ui.showAll ? null : (centerPerson() ? centerPerson().id : null), interactive: true });
     canvas.style.width = (curLayout.width + 32) + "px";
     applyTransform();
   }
@@ -2118,7 +2108,6 @@ function renderPrint(){
   document.getElementById("ori-land").setAttribute("aria-pressed", String(ui.orientation === "landscape"));
   document.getElementById("ori-port").setAttribute("aria-pressed", String(ui.orientation === "portrait"));
   document.getElementById("page-size-style").textContent = "@page{size:A4 " + ui.orientation + ";margin:10mm}";
-  document.getElementById("chk-dates2").checked = ui.showDates;
   /* Nothing to print (no persons registered): say so in the preview and
      disable print/PNG so no blank page or empty image comes out. */
   document.getElementById("btn-png").disabled = !printable;
@@ -2137,7 +2126,7 @@ function renderPrint(){
     var pageRatio = ui.orientation === "landscape" ? 277 / 162 : 190 / 249;
     var widthPct = Math.min(100, (svgW / svgH) / pageRatio * 100);
     body.innerHTML = '<div style="width:' + widthPct.toFixed(2) + '%;max-width:' + (svgW * 2) + 'px">' +
-      treeSvg(layout, state.persons, PAL_PRINT, { svgId: "print-svg", centerId: info.centerId, showDates: ui.showDates, fluid: true }) + '</div>';
+      treeSvg(layout, state.persons, PAL_PRINT, { svgId: "print-svg", centerId: info.centerId, fluid: true }) + '</div>';
   }
   var standalone = (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
   document.getElementById("pwa-state").innerHTML = standalone
@@ -3225,8 +3214,6 @@ document.querySelectorAll("nav.tabs button").forEach(function(b){
   b.addEventListener("click", function(){ setTab(b.getAttribute("data-tab")); });
 });
 document.getElementById("btn-add-top").addEventListener("click", function(){ openAdd(); });
-document.getElementById("chk-dates").addEventListener("change", function(e){ ui.showDates = e.target.checked; renderTree(); renderPrint(); });
-document.getElementById("chk-dates2").addEventListener("change", function(e){ ui.showDates = e.target.checked; renderTree(); renderPrint(); });
 document.getElementById("list-search").addEventListener("input", function(e){ ui.listSearch = e.target.value; renderList(); });
 document.getElementById("btn-sort").addEventListener("click", function(){ ui.sortKana = !ui.sortKana; renderList(); });
 document.getElementById("print-title").addEventListener("input", function(e){ ui.printTitle = e.target.value; renderPrint(); });
